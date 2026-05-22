@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>电子产业链模拟</title>
+    <link rel="stylesheet" href="/css/main.css?v=20260522" />
+    <script src="https://cdn.jsdelivr.net/npm/echarts@5/dist/echarts.min.js"></script>
+  </head>
+  <body>
+    <div class="sky-layer">
+      <div class="sun"></div>
+      <div class="cloud cloud-a"></div>
+      <div class="cloud cloud-b"></div>
+      <div class="cloud cloud-c"></div>
+    </div>
+
+    <header class="topbar">
+      <div class="brand-block">
+        <p class="eyebrow">产业经营模拟</p>
+        <h1>电子产业链园区地图</h1>
+      </div>
+      <div class="controls">
+        <button id="new-game">新建游戏</button>
+        <button id="step-game" disabled>推进一天</button>
+        <button id="auto-play" disabled>自动播放</button>
+        <button id="pause-play" disabled>暂停</button>
+        <button id="save-game" class="tool-button" disabled>保存存档</button>
+      </div>
+      <div class="floating-tools">
+        <button id="toggle-events" class="tool-button">事件日志</button>
+        <button id="toggle-trend" class="tool-button">市场趋势</button>
+        <button id="toggle-saves" class="tool-button">存档列表</button>
+      </div>
+    </header>
+
+    <main class="game-shell">
+      <section class="scene-shell">
+        <div class="scene-head">
+          <div id="summary" class="summary-bar"></div>
+          <p id="daily-report" class="daily-report"></p>
+        </div>
+        <div id="network-chart" class="town-scene"></div>
+      </section>
+
+      <aside id="company-drawer" class="company-drawer collapsed">
+        <div class="drawer-head">
+          <div>
+            <p class="eyebrow">公司面板</p>
+            <h2>公司详情</h2>
+          </div>
+          <button id="close-company-drawer" class="icon-button">关闭</button>
+        </div>
+        <div id="company-detail" class="drawer-content">点击园区建筑查看公司详情。</div>
+      </aside>
+    </main>
+
+    <section id="bottom-drawer" class="bottom-drawer collapsed">
+      <div class="bottom-drawer-tabs">
+        <button id="events-tab" class="drawer-tab active">事件日志</button>
+        <button id="trend-tab" class="drawer-tab">市场趋势</button>
+        <button id="saves-tab" class="drawer-tab">存档列表</button>
+        <button id="close-bottom-drawer" class="icon-button">收起</button>
+      </div>
+      <div class="bottom-drawer-body">
+        <div id="events-panel" class="bottom-panel active">
+          <ul id="event-log" class="event-log"></ul>
+        </div>
+        <div id="trend-panel" class="bottom-panel">
+          <div id="trend-chart" class="chart"></div>
+        </div>
+        <div id="saves-panel" class="bottom-panel">
+          <div class="saves-panel-head">
+            <button id="refresh-saves" class="tool-button">刷新列表</button>
+          </div>
+          <ul id="save-list" class="save-list"></ul>
+        </div>
+      </div>
+    </section>
+
+    <script type="module" src="/js/main.js?v=20260522"></script>
+  </body>
+</html>

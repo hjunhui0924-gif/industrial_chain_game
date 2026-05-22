@@ -1,0 +1,26 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -m pytest \"d:/develop/vscode/Project/产业链游戏/tests/test_market_engine.py\")",
+      "Bash(python -V)",
+      "Bash(python -m pip show pydantic)",
+      "Bash(conda info *)",
+      "Bash(where python *)",
+      "Bash(conda run *)",
+      "Bash(\"D:/Anaconda/python.exe\" -m pytest \"d:/develop/vscode/Project/产业链游戏/tests/test_market_engine.py\")",
+      "Bash(\"D:/Anaconda/python.exe\" -c \"from backend.main import app; print\\(app.title\\)\")",
+      "Bash(\"D:/Anaconda/python.exe\" -m uvicorn backend.main:app --host 127.0.0.1 --port 8000)",
+      "Bash(tasklist)",
+      "Bash(taskkill //PID 13180 //F)",
+      "Bash(\"D:/Anaconda/python.exe\" -m uvicorn backend.main:app --host 127.0.0.1 --port 8001)",
+      "Bash(\"D:/Anaconda/python.exe\" -m py_compile backend/main.py backend/api/routes.py backend/game_service.py)",
+      "Bash(\"D:/Anaconda/python.exe\" -c \"import urllib.request; print\\(urllib.request.urlopen\\('http://127.0.0.1:8001/'\\).status\\)\")",
+      "Bash(\"D:/Anaconda/python.exe\" -c \"import json, urllib.request; req=urllib.request.Request\\('http://127.0.0.1:8001/api/game/new', data=b'', method='POST'\\); resp=urllib.request.urlopen\\(req\\); data=json.load\\(resp\\); print\\(data['game_id']\\)\")",
+      "Bash(\"D:/Anaconda/python.exe\" -c \"import json, urllib.request; game_id='0bed3ee6-d6bd-4987-8531-19fc41edc4ac'; req=urllib.request.Request\\(f'http://127.0.0.1:8001/api/game/{game_id}/step', data=b'', method='POST'\\); step=json.load\\(urllib.request.urlopen\\(req\\)\\); state=json.load\\(urllib.request.urlopen\\(f'http://127.0.0.1:8001/api/game/{game_id}/state'\\)\\); print\\(step['current_day'], len\\(step['companies']\\), len\\(step['transactions']\\), len\\(step['events']\\)\\); print\\(state['current_day'], state['daily_report'][:40]\\)\")",
+      "Bash(\"D:/Anaconda/python.exe\" -m py_compile backend/game_service.py)",
+      "Bash(\"D:/Anaconda/python.exe\" -c \"import json, urllib.request; req=urllib.request.Request\\('http://127.0.0.1:8001/api/game/new', data=b'', method='POST'\\); game=json.load\\(urllib.request.urlopen\\(req\\)\\); game_id=game['game_id']; step_req=urllib.request.Request\\(f'http://127.0.0.1:8001/api/game/{game_id}/step', data=b'', method='POST'\\); step=json.load\\(urllib.request.urlopen\\(step_req\\)\\); state=json.load\\(urllib.request.urlopen\\(f'http://127.0.0.1:8001/api/game/{game_id}/state'\\)\\); print\\(game_id\\); print\\(step['current_day'], len\\(step['companies']\\), len\\(step['transactions']\\), len\\(step['events']\\)\\); print\\(state['current_day'], bool\\(state['daily_report']\\), len\\(state['events']\\)\\)\")",
+      "Bash(\"D:/Anaconda/python.exe\" -m py_compile backend/game_service.py backend/main.py)",
+      "Bash(\"D:/Anaconda/python.exe\" -c \"import json, urllib.request; req=urllib.request.Request\\('http://127.0.0.1:8001/api/game/new', data=b'', method='POST'\\); game=json.load\\(urllib.request.urlopen\\(req\\)\\); print\\(game['game_id']\\)\")"
+    ]
+  }
+}

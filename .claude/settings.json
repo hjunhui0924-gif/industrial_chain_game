@@ -1,0 +1,14 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -)",
+      "Bash(taskkill /PID 28660 /F)",
+      "Bash(taskkill /PID 10292 /F)",
+      "Bash(cmd /c taskkill /PID 28660 /F)",
+      "Bash(cmd /c taskkill /PID 10292 /F)",
+      "Bash(powershell.exe -NoProfile -Command \"Stop-Process -Id 28660 -Force\")",
+      "Bash(powershell.exe -NoProfile -Command \"Stop-Process -Id 10292 -Force\")",
+      "Bash(D:/Anaconda/python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8000)"
+    ]
+  }
+}
