@@ -6,6 +6,7 @@ from typing import Iterable
 
 TWO_PLACES = Decimal("0.01")
 FOUR_PLACES = Decimal("0.0001")
+QUANTITY_PLACES = Decimal("0.0001")
 
 
 def D(value: object) -> Decimal:
@@ -20,6 +21,11 @@ def quantize_money(value: Decimal) -> Decimal:
 
 def quantize_ratio(value: Decimal) -> Decimal:
     return value.quantize(FOUR_PLACES, rounding=ROUND_HALF_UP)
+
+
+def quantize_quantity(value: Decimal) -> Decimal:
+    """Keep sub-unit recipe consumption visible without changing money precision."""
+    return value.quantize(QUANTITY_PLACES, rounding=ROUND_HALF_UP)
 
 
 def clamp(value: Decimal, minimum: Decimal, maximum: Decimal) -> Decimal:

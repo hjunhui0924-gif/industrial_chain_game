@@ -10,11 +10,126 @@ Strategy = Literal["conservative", "aggressive", "rd_focused"]
 Currency = Literal["CNY", "USD"]
 
 
+class ProductSpec(BaseModel):
+    product_id: str
+    name: str
+    stage: str
+    quantity_unit: str = "个"
+    base_price: Decimal
+    production_days: int = 1
+    lead_time_days: int = 1
+    recipe: dict[str, Decimal] = Field(default_factory=dict)
+    quality_requirement: Decimal = Decimal("0")
+
+
 class PurchaseOrder(BaseModel):
     supplier_id: str
-    product: str
+    product: str = ""
+    product_id: str = ""
     quantity: Decimal = Decimal("0")
     max_price: Decimal = Decimal("0")
+
+    @property
+    def normalized_product_id(self) -> str:
+        return self.product_id or self.product
+
+
+class ProductionPlan(BaseModel):
+    product_id: str
+    quantity: Decimal = Decimal("0")
+
+
+class SalesPlan(BaseModel):
+    product_id: str
+    segment: str = "spot"
+    quantity: Decimal = Decimal("0")
+    unit_price: Decimal = Decimal("0")
+
+
+class ContractAction(BaseModel):
+    action: Literal["accept", "reject", "cancel"]
+    contract_id: str
+
+
+class ProductionBatch(BaseModel):
+    batch_id: str
+    product_id: str
+    planned_quantity: Decimal
+    completion_day: int
+    yield_rate: Decimal
+
+
+class Shipment(BaseModel):
+    shipment_id: str
+    order_id: str
+    seller_id: str
+    buyer_id: str
+    product_id: str
+    quantity: Decimal
+    unit_price: Decimal
+    ship_day: int
+    arrive_day: int
+    status: Literal["in_transit", "completed", "failed"] = "in_transit"
+
+
+class SupplyOrder(BaseModel):
+    order_id: str
+    supplier_id: str
+    product_id: str
+    quantity: Decimal
+    unit_price: Decimal
+    placed_day: int
+    due_day: int
+    delivered_quantity: Decimal = Decimal("0")
+    status: Literal["open", "partial", "completed", "overdue", "failed"] = "open"
+
+
+class RdProject(BaseModel):
+    project_id: str
+    product_id: str
+    target_budget: Decimal
+    spent_budget: Decimal = Decimal("0")
+    progress: Decimal = Decimal("0")
+    started_day: int
+    expected_completion_day: int
+    status: Literal["active", "completed", "failed"] = "active"
+
+
+class CapexProject(BaseModel):
+    project_id: str
+    product_id: str
+    target_budget: Decimal
+    spent_budget: Decimal = Decimal("0")
+    progress: Decimal = Decimal("0")
+    capacity_increase: Decimal
+    started_day: int
+    expected_completion_day: int
+    status: Literal["active", "completed", "failed"] = "active"
+
+
+class LedgerEntry(BaseModel):
+    day: int
+    category: str
+    amount: Decimal
+    cash_after: Decimal
+    description: str = ""
+
+
+class CompanyPlan(BaseModel):
+    company_id: str = ""
+    day: int = 0
+    production_plan: list[ProductionPlan] = Field(default_factory=list)
+    purchase_orders: list[PurchaseOrder] = Field(default_factory=list)
+    sales_plan: list[SalesPlan] = Field(default_factory=list)
+    contract_actions: list[ContractAction] = Field(default_factory=list)
+    rd_budget: Decimal = Decimal("0")
+    capex_budget: Decimal = Decimal("0")
+    marketing_spend: Decimal = Decimal("0")
+    loan_request: Decimal = Decimal("0")
+    loan_repay: Decimal = Decimal("0")
+    cash_reserve_target: Decimal = Decimal("0")
+    reasoning: str = ""
+    confidence: Decimal = Decimal("0.5")
 
 
 class CompanyState(BaseModel):
@@ -48,6 +163,22 @@ class CompanyState(BaseModel):
     supplier_relations: dict[str, Decimal] = Field(default_factory=dict)
     customer_relations: dict[str, Decimal] = Field(default_factory=dict)
     memory_summary: str = ""
+    player_controlled: bool = False
+    primary_product_id: str = ""
+    input_inventory: dict[str, Decimal] = Field(default_factory=dict)
+    finished_inventory: dict[str, Decimal] = Field(default_factory=dict)
+    inbound_shipments: list[Shipment] = Field(default_factory=list)
+    production_queue: list[ProductionBatch] = Field(default_factory=list)
+    active_orders: list[SupplyOrder] = Field(default_factory=list)
+    rd_projects: list[RdProject] = Field(default_factory=list)
+    capex_projects: list[CapexProject] = Field(default_factory=list)
+    finance_ledger: list[LedgerEntry] = Field(default_factory=list)
+    fixed_cost_daily: Decimal = Decimal("0")
+    cash_runway: Decimal = Decimal("0")
+    distress_days: int = 0
+    status: Literal["running", "distressed", "bankrupt"] = "running"
+    bankruptcy_reason: str = ""
+    last_plan_summary: str = ""
 
 
 class MarketState(BaseModel):
@@ -65,6 +196,14 @@ class MarketState(BaseModel):
     tech_restriction_level: Decimal
     geopolitical_tension: Decimal
     active_events: list[str] = Field(default_factory=list)
+    product_prices: dict[str, Decimal] = Field(default_factory=lambda: {
+        "wafer": Decimal("2100"),
+        "specialty_gas": Decimal("800"),
+        "equipment": Decimal("20000000"),
+        "chip_28nm": Decimal("30"),
+        "packaged_chip": Decimal("44"),
+    })
+    external_demand: dict[str, Decimal] = Field(default_factory=lambda: {"packaged_chip": Decimal("6000000")})
 
 
 class AgentIntent(BaseModel):
@@ -119,11 +258,28 @@ class GameState(BaseModel):
     transactions: list[TransactionRecord] = Field(default_factory=list)
     events: list[dict[str, Any]] = Field(default_factory=list)
     daily_report: str = ""
+    player_company_id: str | None = None
+    player_plan_status: Literal["not_required", "required", "submitted", "game_over"] = "not_required"
+    pending_plan: CompanyPlan | None = None
+    products: list[dict[str, Any]] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
 
 
 class CreateGameResponse(BaseModel):
     game_id: str
     current_day: int
+    player_company_id: str | None = None
+
+
+class CreateGameRequest(BaseModel):
+    player_company_id: str | None = None
+
+
+class PlanValidationResponse(BaseModel):
+    valid: bool
+    errors: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    forecast: dict[str, Any] = Field(default_factory=dict)
 
 
 class InterveneRequest(BaseModel):
@@ -164,6 +320,23 @@ class TrendHistoryResponse(BaseModel):
     chip_spot_price: list[float] = Field(default_factory=list)
     chip_demand: list[float] = Field(default_factory=list)
     leader_cash: list[float] = Field(default_factory=list)
+
+
+class AgentDecisionRecord(BaseModel):
+    day: int
+    company_id: str
+    intent: dict[str, Any]
+    reasoning: str
+    confidence: Decimal
+
+
+class AgentDecisionListResponse(BaseModel):
+    decisions: list[AgentDecisionRecord] = Field(default_factory=list)
+
+
+class FinanceLedgerResponse(BaseModel):
+    company_id: str
+    entries: list[LedgerEntry] = Field(default_factory=list)
 
 
 class ResumeGameResponse(BaseModel):

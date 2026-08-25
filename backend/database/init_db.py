@@ -7,6 +7,7 @@ from pathlib import Path
 from backend.config import DATA_DIR, DEFAULT_GAME_SPEED, DEFAULT_STATUS
 from backend.database.db import dump_json, get_connection
 from backend.database.models import CompanyState, GameEvent, MarketState
+from backend.engine.product_catalog import prepare_realistic_seed
 from backend.utils import dumps
 
 INITIAL_COMPANIES_PATH = DATA_DIR / "initial_companies.json"
@@ -38,16 +39,27 @@ def seed_reference_data() -> None:
             raise FileNotFoundError(f"Missing required data file: {path}")
 
 
-def create_game_instance() -> str:
+def create_game_instance(player_company_id: str | None = None) -> str:
     seed_reference_data()
     game_id = str(uuid.uuid4())
     companies = load_initial_companies()
     market = load_initial_market()
+    selected_player_company_id = player_company_id or "MID_A"
+    company_ids = {company.company_id for company in companies}
+    if selected_player_company_id not in company_ids:
+        raise ValueError(f"Unknown player company: {selected_player_company_id}")
+    prepare_realistic_seed(companies, market, selected_player_company_id)
 
     with get_connection() as connection:
         connection.execute(
             "INSERT INTO game_instances (game_id, current_day, game_speed, status, config_json) VALUES (?, ?, ?, ?, ?)",
-            (game_id, market.day, DEFAULT_GAME_SPEED, DEFAULT_STATUS, dump_json({"source": "initial_data"})),
+            (
+                game_id,
+                market.day,
+                DEFAULT_GAME_SPEED,
+                DEFAULT_STATUS,
+                dump_json({"source": "initial_data", "player_company_id": selected_player_company_id, "pending_plan": None, "unit_system": "real"}),
+            ),
         )
         save_day_snapshot(connection, game_id, market.day, market, companies, revenue_day_map={}, profit_day_map={})
 

@@ -5,26 +5,65 @@ from decimal import Decimal
 
 from backend.database.db import dump_json, get_connection
 from backend.database.init_db import get_latest_companies, get_latest_game_row, get_latest_market, load_event_pool, save_day_snapshot
-from backend.database.models import GameState, SaveSlotSummary
-from backend.engine.default_agent import build_default_intents
+from backend.database.models import CompanyPlan, GameState, SaveSlotSummary
+from backend.engine.default_agent import build_default_plans
 from backend.engine.event_engine import apply_daily_event
-from backend.engine.market_engine import run_market_settlement
-from backend.engine.policy_engine import apply_financing_and_subsidies
-from backend.engine.tech_engine import apply_tech_progress
+from backend.engine.product_catalog import initialize_companies, prepare_realistic_seed, product_payload
+from backend.engine.supply_chain_engine import PlanValidation, run_supply_chain_day, validate_company_plan
 from backend.utils import dumps, quantize_money, to_jsonable
+
+
+class PlanRequiredError(Exception):
+    pass
+
+
+class GameOverError(Exception):
+    pass
+
+
+def _config_from_row(row) -> dict:
+    try:
+        return json.loads(row["config_json"] or "{}")
+    except (TypeError, json.JSONDecodeError):
+        return {}
+
+
+def _player_company_id(config: dict, companies) -> str:
+    configured = config.get("player_company_id")
+    if configured and any(company.company_id == configured for company in companies):
+        return configured
+    return companies[0].company_id if companies else ""
+
+
+def _save_config(connection, game_id: str, config: dict) -> None:
+    connection.execute("UPDATE game_instances SET config_json = ? WHERE game_id = ?", (dump_json(config), game_id))
 
 
 def create_daily_report(game_state: GameState) -> str:
     top_companies = sorted(game_state.companies, key=lambda company: company.market_share, reverse=True)[:3]
     leaders = "、".join(company.name for company in top_companies)
-    return f"第{game_state.current_day}天，芯片现货价为{game_state.market.chip_spot_price}，市场需求{game_state.market.chip_demand}。领先企业：{leaders}。"
+    player = next((company for company in game_state.companies if company.company_id == game_state.player_company_id), None)
+    player_summary = ""
+    if player is not None:
+        player_summary = f" 玩家企业现金{player.cash}，库存天数约{player.cash_runway}，状态{player.status}。"
+    return f"第{game_state.current_day}天，芯片现货价为{game_state.market.chip_spot_price}，市场需求{game_state.market.chip_demand}。领先企业：{leaders}。{player_summary}"
 
 
 def get_game_state(game_id: str) -> GameState:
     with get_connection() as connection:
         instance_row = get_latest_game_row(connection, game_id)
+        config = _config_from_row(instance_row)
         market = get_latest_market(connection, game_id)
         companies = get_latest_companies(connection, game_id)
+        player_company_id = _player_company_id(config, companies)
+        needs_unit_migration = config.get("unit_system") != "real" and (
+            any(not company.primary_product_id for company in companies)
+            or any(company.cash < Decimal("1000000000") or company.capacity < Decimal("10000") for company in companies)
+        )
+        if needs_unit_migration:
+            prepare_realistic_seed(companies, market, player_company_id)
+        else:
+            initialize_companies(companies, player_company_id)
         transactions_rows = connection.execute(
             "SELECT seller_id, buyer_id, product_type, quantity, unit_price, currency, total_value, transaction_type, status FROM transactions WHERE game_id = ? AND day = ? ORDER BY id",
             (game_id, instance_row["current_day"]),
@@ -61,7 +100,23 @@ def get_game_state(game_id: str) -> GameState:
         }
         for row in event_rows
     ]
-    game_state = GameState(game_id=game_id, current_day=instance_row["current_day"], market=market, companies=companies, transactions=transactions, events=events)
+    pending_plan = None
+    if config.get("pending_plan"):
+        pending_plan = CompanyPlan.model_validate(config["pending_plan"])
+    player_company = next((company for company in companies if company.company_id == player_company_id), None)
+    player_plan_status = "game_over" if player_company and player_company.status == "bankrupt" else ("submitted" if pending_plan else "required")
+    game_state = GameState(
+        game_id=game_id,
+        current_day=instance_row["current_day"],
+        market=market,
+        companies=companies,
+        transactions=transactions,
+        events=events,
+        player_company_id=player_company_id,
+        player_plan_status=player_plan_status,
+        pending_plan=pending_plan,
+        products=product_payload(),
+    )
     game_state.daily_report = create_daily_report(game_state)
     return game_state
 
@@ -69,24 +124,42 @@ def get_game_state(game_id: str) -> GameState:
 def step_game(game_id: str, forced_event_id: str | None = None) -> GameState:
     with get_connection() as connection:
         instance_row = get_latest_game_row(connection, game_id)
+        config = _config_from_row(instance_row)
         next_day = int(instance_row["current_day"]) + 1
         market = get_latest_market(connection, game_id)
         companies = get_latest_companies(connection, game_id)
+        player_company_id = _player_company_id(config, companies)
+        needs_unit_migration = config.get("unit_system") != "real" and (
+            any(not company.primary_product_id for company in companies)
+            or any(company.cash < Decimal("1000000000") or company.capacity < Decimal("10000") for company in companies)
+        )
+        if needs_unit_migration:
+            prepare_realistic_seed(companies, market, player_company_id)
+        else:
+            initialize_companies(companies, player_company_id)
+        player_company = next((company for company in companies if company.company_id == player_company_id), None)
+        if player_company is not None and player_company.status == "bankrupt":
+            raise GameOverError("玩家企业已经破产，本局结束。")
+        pending_plan_payload = config.get("pending_plan")
+        if not pending_plan_payload:
+            raise PlanRequiredError("请先提交玩家企业经营计划。")
+        player_plan = CompanyPlan.model_validate(pending_plan_payload)
+        player_plan.company_id = player_company_id
+        player_plan.day = next_day
         market.day = next_day
 
-        intents = build_default_intents(companies, next_day, market.chip_spot_price)
-        intents_by_company = {intent.company_id: intent for intent in intents}
+        plans = build_default_plans(companies, market, next_day)
+        plans_by_company = {plan.company_id: plan for plan in plans}
+        plans_by_company[player_company_id] = player_plan
 
         event_pool = load_event_pool()
         event_result = apply_daily_event(companies, market, event_pool, forced_event_id=forced_event_id)
-        market_result = run_market_settlement(companies, intents, market)
-        apply_tech_progress(companies, intents_by_company, market)
-        apply_financing_and_subsidies(companies, intents_by_company, market, next_day)
+        market_result = run_supply_chain_day(companies, market, list(plans_by_company.values()), next_day)
 
-        for intent in intents:
+        for plan in plans_by_company.values():
             connection.execute(
                 "INSERT INTO agent_decisions (game_id, day, company_id, intent_json, reasoning, confidence, tokens_used, latency_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (game_id, next_day, intent.company_id, dumps(intent), intent.reasoning, str(intent.confidence), 0, 0),
+                (game_id, next_day, plan.company_id, dumps(plan), plan.reasoning, str(plan.confidence), 0, 0),
             )
 
         for transaction in market_result.transactions:
@@ -129,13 +202,67 @@ def step_game(game_id: str, forced_event_id: str | None = None) -> GameState:
         revenue_map = {key: str(quantize_money(value)) for key, value in market_result.revenue_day.items()}
         profit_map = {key: str(quantize_money(value)) for key, value in market_result.profit_day.items()}
         save_day_snapshot(connection, game_id, next_day, market, companies, revenue_map, profit_map)
-        connection.execute("UPDATE game_instances SET current_day = ? WHERE game_id = ?", (next_day, game_id))
+        config["pending_plan"] = None
+        config["player_company_id"] = player_company_id
+        config["unit_system"] = "real"
+        new_status = "ended" if any(company.company_id == player_company_id and company.status == "bankrupt" for company in companies) else "running"
+        connection.execute("UPDATE game_instances SET current_day = ?, status = ?, config_json = ? WHERE game_id = ?", (next_day, new_status, dump_json(config), game_id))
 
     game_state = get_game_state(game_id)
     game_state.events = events
     game_state.transactions = market_result.transactions
+    game_state.warnings = market_result.warnings
     game_state.daily_report = create_daily_report(game_state)
     return game_state
+
+
+def get_player_plan_validation(game_id: str, plan: CompanyPlan) -> PlanValidation:
+    game_state = get_game_state(game_id)
+    player = next((company for company in game_state.companies if company.company_id == game_state.player_company_id), None)
+    if player is None:
+        raise KeyError(game_id)
+    plan.company_id = player.company_id
+    plan.day = game_state.current_day + 1
+    return validate_company_plan(player, plan, game_state.market)
+
+
+def submit_player_plan(game_id: str, plan: CompanyPlan) -> PlanValidation:
+    validation = get_player_plan_validation(game_id, plan)
+    if not validation.valid:
+        return validation
+    with get_connection() as connection:
+        instance_row = get_latest_game_row(connection, game_id)
+        config = _config_from_row(instance_row)
+        config["pending_plan"] = to_jsonable(plan.model_dump())
+        _save_config(connection, game_id, config)
+    return validation
+
+
+def get_agent_decisions(game_id: str) -> list[dict]:
+    with get_connection() as connection:
+        get_latest_game_row(connection, game_id)
+        rows = connection.execute(
+            "SELECT day, company_id, intent_json, reasoning, confidence FROM agent_decisions WHERE game_id = ? ORDER BY day DESC, company_id ASC",
+            (game_id,),
+        ).fetchall()
+    return [
+        {
+            "day": row["day"],
+            "company_id": row["company_id"],
+            "intent": json.loads(row["intent_json"]),
+            "reasoning": row["reasoning"],
+            "confidence": row["confidence"],
+        }
+        for row in rows
+    ]
+
+
+def get_player_ledger(game_id: str) -> dict:
+    game_state = get_game_state(game_id)
+    player = next((company for company in game_state.companies if company.company_id == game_state.player_company_id), None)
+    if player is None:
+        raise KeyError(game_id)
+    return {"company_id": player.company_id, "entries": player.finance_ledger}
 
 
 def list_saves() -> list[SaveSlotSummary]:
@@ -249,9 +376,16 @@ def load_game(slot_id: int) -> GameState:
                 ),
             )
 
+        pending_plan = to_jsonable(game_state.pending_plan.model_dump()) if game_state.pending_plan else None
+        load_status = "ended" if game_state.player_plan_status == "game_over" else "running"
         connection.execute(
-            "UPDATE game_instances SET current_day = ?, status = ?, config_json = COALESCE(config_json, ?) WHERE game_id = ?",
-            (game_state.current_day, "running", dump_json({"source": "save_slot"}), game_state.game_id),
+            "UPDATE game_instances SET current_day = ?, status = ?, config_json = ? WHERE game_id = ?",
+            (
+                game_state.current_day,
+                load_status,
+                dump_json({"source": "save_slot", "player_company_id": game_state.player_company_id, "pending_plan": pending_plan, "unit_system": "real"}),
+                game_state.game_id,
+            ),
         )
 
     game_state.daily_report = create_daily_report(game_state)
