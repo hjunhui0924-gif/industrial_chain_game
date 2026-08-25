@@ -77,6 +77,7 @@ data/        SQLite 数据文件目录（运行后生成）
 项目最初实现参考了根目录下的设计文档：
 
 - `chip_supply_chain_game_design.md`
+- `FRONTEND_DEVELOPMENT.md`：前端 Agent 开发说明、后端接口契约和验收清单
 
 ## 产品闭环优先级
 
