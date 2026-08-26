@@ -3,81 +3,164 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>电子产业链模拟</title>
-    <link rel="stylesheet" href="/css/main.css?v=20260522" />
+    <meta name="theme-color" content="#0b1020" />
+    <title>电子产业链经营模拟</title>
+    <link rel="preconnect" href="https://cdn.jsdelivr.net" />
+    <link rel="stylesheet" href="/css/main.css?v=20260827" />
     <script src="https://cdn.jsdelivr.net/npm/echarts@5/dist/echarts.min.js"></script>
   </head>
   <body>
-    <div class="sky-layer">
-      <div class="sun"></div>
-      <div class="cloud cloud-a"></div>
-      <div class="cloud cloud-b"></div>
-      <div class="cloud cloud-c"></div>
-    </div>
+    <div class="ambient-orb ambient-orb-a" aria-hidden="true"></div>
+    <div class="ambient-orb ambient-orb-b" aria-hidden="true"></div>
 
     <header class="topbar">
       <div class="brand-block">
-        <p class="eyebrow">产业经营模拟</p>
-        <h1>电子产业链园区地图</h1>
+        <p class="eyebrow">SUPPLY CHAIN TYCOON</p>
+        <h1>电子产业链经营模拟</h1>
+      </div>
+      <div class="topbar-status">
+        <span id="day-badge" class="day-badge">第 - 天</span>
+        <span id="plan-status-badge" class="plan-status-badge">未开始</span>
+        <span class="world-status"><i class="status-dot"></i>本地产业服务器</span>
       </div>
       <div class="controls">
-        <button id="new-game">新建游戏</button>
-        <button id="step-game" disabled>推进一天</button>
-        <button id="auto-play" disabled>自动播放</button>
-        <button id="pause-play" disabled>暂停</button>
-        <button id="save-game" class="tool-button" disabled>保存存档</button>
+        <button id="open-plan-drawer" class="btn btn-primary" aria-controls="ops-panel" aria-expanded="false" disabled>经营计划</button>
+        <button id="new-game" class="btn btn-ghost">新建游戏</button>
+        <button id="save-game" class="btn btn-ghost" disabled>保存存档</button>
       </div>
       <div class="floating-tools">
-        <button id="toggle-events" class="tool-button">事件日志</button>
-        <button id="toggle-trend" class="tool-button">市场趋势</button>
-        <button id="toggle-saves" class="tool-button">存档列表</button>
+        <button id="toggle-decisions" class="btn btn-ghost utility-button"><span class="utility-mark">AI</span>决策</button>
+        <button id="toggle-ledger" class="btn btn-ghost utility-button"><span class="utility-mark">¥</span>现金流</button>
+        <button id="toggle-trend" class="btn btn-ghost utility-button"><span class="utility-mark">↗</span>趋势</button>
+        <button id="toggle-events" class="btn btn-ghost utility-button"><span class="utility-mark">!</span>事件</button>
+        <button id="toggle-saves" class="btn btn-ghost utility-button"><span class="utility-mark">▤</span>存档</button>
       </div>
     </header>
 
     <main class="game-shell">
-      <section class="scene-shell">
-        <div class="scene-head">
-          <div id="summary" class="summary-bar"></div>
-          <p id="daily-report" class="daily-report"></p>
+      <section class="world-stage" aria-label="电子产业链园区地图">
+        <div class="world-hud">
+          <div class="hud-kicker"><span class="live-pulse"></span>产业网络实时状态 <span class="hud-divider"></span>点击企业查看公开信息</div>
+          <div id="market-summary" class="summary-bar"></div>
+          <div id="player-metrics" class="player-metrics"></div>
         </div>
-        <div id="network-chart" class="town-scene"></div>
+        <div id="network-chart" class="town-scene">
+          <div class="scene-empty">新建游戏或读取存档后，园区地图将在这里展开。</div>
+        </div>
+        <div class="map-caption"><span class="caption-line"></span><span>产业链园区 · 公共信息可见</span></div>
+        <div class="map-legend" aria-label="地图图例">
+          <span><i class="legend-swatch legend-player"></i>我的企业</span>
+          <span><i class="legend-swatch legend-running"></i>运行中</span>
+          <span><i class="legend-swatch legend-warn"></i>经营预警</span>
+        </div>
       </section>
 
-      <aside id="company-drawer" class="company-drawer collapsed">
+      <aside id="ops-panel" class="ops-drawer collapsed" aria-hidden="true" aria-label="经营计划面板">
+        <div class="drawer-handle" aria-hidden="true"></div>
+        <div class="ops-drawer-head">
+          <div>
+            <p class="eyebrow">COMMAND CONSOLE</p>
+            <h2>企业经营计划</h2>
+            <p class="drawer-subtitle">提交计划后，服务器才会推进下一个经营日。</p>
+          </div>
+          <button id="close-ops-drawer" class="btn btn-ghost btn-sm" aria-label="关闭经营计划面板">关闭</button>
+        </div>
+        <div id="player-header" class="player-header">
+          <div class="player-header-empty">尚未选择玩家企业</div>
+        </div>
+
+        <section id="day-result" class="day-result hidden" aria-live="polite"></section>
+
+        <section class="plan-section">
+          <div class="section-head">
+            <h2>经营计划</h2>
+            <span id="plan-day-label" class="section-sub"></span>
+          </div>
+          <div class="plan-tabs">
+            <button class="plan-tab active" data-tab="production">生产运营</button>
+            <button class="plan-tab" data-tab="supply">供应链与市场</button>
+            <button class="plan-tab" data-tab="finance">研发与资金</button>
+          </div>
+
+          <div id="plan-tab-production" class="plan-tab-page active"></div>
+          <div id="plan-tab-supply" class="plan-tab-page"></div>
+          <div id="plan-tab-finance" class="plan-tab-page"></div>
+
+          <div class="plan-note">
+            <label for="plan-reasoning">决策理由</label>
+            <textarea id="plan-reasoning" rows="2" placeholder="给明天的自己留个备注：为什么这样排产、采购和报价？"></textarea>
+          </div>
+
+          <div id="validation-box" class="validation-box hidden" aria-live="polite"></div>
+
+          <div class="plan-actions">
+            <button id="validate-plan" class="btn" disabled>校验计划</button>
+            <button id="submit-plan" class="btn" disabled>提交计划</button>
+            <button id="step-game" class="btn btn-accent" disabled>推进一天</button>
+          </div>
+        </section>
+
+      </aside>
+
+      <aside id="company-drawer" class="company-drawer collapsed" aria-hidden="true" inert>
         <div class="drawer-head">
           <div>
             <p class="eyebrow">公司面板</p>
-            <h2>公司详情</h2>
+            <h2 id="company-drawer-title">公司详情</h2>
           </div>
-          <button id="close-company-drawer" class="icon-button">关闭</button>
+          <button id="close-company-drawer" class="btn btn-ghost btn-sm">关闭</button>
         </div>
         <div id="company-detail" class="drawer-content">点击园区建筑查看公司详情。</div>
       </aside>
     </main>
 
-    <section id="bottom-drawer" class="bottom-drawer collapsed">
+    <section id="bottom-drawer" class="bottom-drawer collapsed" aria-hidden="true" inert aria-label="辅助信息面板">
       <div class="bottom-drawer-tabs">
-        <button id="events-tab" class="drawer-tab active">事件日志</button>
-        <button id="trend-tab" class="drawer-tab">市场趋势</button>
-        <button id="saves-tab" class="drawer-tab">存档列表</button>
-        <button id="close-bottom-drawer" class="icon-button">收起</button>
+        <button id="decisions-tab" class="drawer-tab" data-panel="decisions">AI 决策</button>
+        <button id="ledger-tab" class="drawer-tab" data-panel="ledger">现金流</button>
+        <button id="trend-tab" class="drawer-tab" data-panel="trend">市场趋势</button>
+        <button id="events-tab" class="drawer-tab" data-panel="events">事件日志</button>
+        <button id="saves-tab" class="drawer-tab" data-panel="saves">存档列表</button>
+        <button id="close-bottom-drawer" class="btn btn-ghost btn-sm">收起</button>
       </div>
       <div class="bottom-drawer-body">
-        <div id="events-panel" class="bottom-panel active">
-          <ul id="event-log" class="event-log"></ul>
+        <div id="decisions-panel" class="bottom-panel">
+          <div id="decisions-list" class="decisions-list"></div>
+        </div>
+        <div id="ledger-panel" class="bottom-panel">
+          <div id="ledger-table" class="ledger-table"></div>
         </div>
         <div id="trend-panel" class="bottom-panel">
           <div id="trend-chart" class="chart"></div>
         </div>
+        <div id="events-panel" class="bottom-panel">
+          <ul id="event-log" class="event-log"></ul>
+        </div>
         <div id="saves-panel" class="bottom-panel">
           <div class="saves-panel-head">
-            <button id="refresh-saves" class="tool-button">刷新列表</button>
+            <button id="refresh-saves" class="btn btn-ghost btn-sm">刷新列表</button>
           </div>
           <ul id="save-list" class="save-list"></ul>
         </div>
       </div>
     </section>
 
-    <script type="module" src="/js/main.js?v=20260522"></script>
+    <div id="new-game-modal" class="modal-backdrop hidden">
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="new-game-title">
+        <div class="modal-head">
+          <h2 id="new-game-title">选择你的企业</h2>
+          <p>你将经营其中一家，其余八家由 AI 驱动。破产即本局结束。</p>
+        </div>
+        <div id="company-picker" class="company-picker"></div>
+        <div class="modal-actions">
+          <button id="cancel-new-game" class="btn btn-ghost">取消</button>
+          <button id="confirm-new-game" class="btn btn-primary" disabled>开始经营</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+    <script type="module" src="/js/main.js?v=20260827"></script>
   </body>
 </html>
