@@ -31,3 +31,8 @@ data/
 # OS files
 .DS_Store
 Thumbs.db
+
+/work/kenney-farm-ref/
+/work/kenney-industrial-ref/
+/work/kenney-roads-ref/
+/work/*.zip
