@@ -37,11 +37,20 @@ async function request(path, options = {}) {
 }
 
 export const api = {
-  createGame(playerCompanyId) {
+  createGame({ playerCompanyId, playerCompanyName, companyTemplateId, scenarioId = "quarterly_v1" } = {}) {
+    const body = {
+      ...(playerCompanyId ? { player_company_id: playerCompanyId } : {}),
+      ...(playerCompanyName !== undefined ? { player_company_name: playerCompanyName } : {}),
+      ...(companyTemplateId ? { company_template_id: companyTemplateId } : {}),
+      scenario_id: scenarioId,
+    };
     return request("/game/new", {
       method: "POST",
-      body: JSON.stringify(playerCompanyId ? { player_company_id: playerCompanyId } : {}),
+      body: JSON.stringify(body),
     });
+  },
+  getTemplates() {
+    return request("/game/templates");
   },
   getLatestGame() {
     return request("/game/latest");

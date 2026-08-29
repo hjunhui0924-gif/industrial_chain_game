@@ -23,6 +23,121 @@ function metricCard(label, value, sub = "", cls = "") {
   `;
 }
 
+function quantityMapRows(values, empty = "无") {
+  const entries = Object.entries(values || {}).filter(([, value]) => decimalNumber(value) !== 0);
+  if (!entries.length) return `<span class="settlement-empty">${empty}</span>`;
+  return entries
+    .map(([productId, quantity]) => `<span>${escapeHtml(productName(productId))} <b>${formatQuantityCompact(quantity, productUnit(productId))}</b></span>`)
+    .join("");
+}
+
+function renderSettlementSummary(settlement) {
+  if (!settlement) return "";
+  const cashRows = (settlement.cash_flow || []).length
+    ? settlement.cash_flow
+        .map((entry) => {
+          const amount = decimalNumber(entry.amount);
+          return `<div class="settlement-cash-row"><span>${escapeHtml(entry.category)}<small>${escapeHtml(entry.description || "")}</small></span><b class="${amount >= 0 ? "in" : "out"}">${formatSignedMoney(amount)}</b></div>`;
+        })
+        .join("")
+    : '<div class="settlement-empty">本日没有现金流明细。</div>';
+  const reconciliationError = decimalNumber(settlement.reconciliation?.cash_balance_error);
+  const reconciliation = Math.abs(reconciliationError) < 0.01
+    ? '<span class="settlement-reconciled">现金已对账</span>'
+    : `<span class="settlement-unreconciled">现金差额 ${formatSignedMoney(reconciliationError)}</span>`;
+  const aiRows = (settlement.ai_reactions || [])
+    .slice(0, 4)
+    .map((reaction) => `
+      <div class="settlement-ai-row">
+        <div class="settlement-ai-head"><b>${escapeHtml(reaction.company_name || reaction.company_id)}</b><small>${escapeHtml(reaction.strategy || "AI")}</small></div>
+        <div class="settlement-ai-actions">${(reaction.actions || []).map((action) => `<span>${escapeHtml(action)}</span>`).join("")}</div>
+        <p>${escapeHtml(reaction.reasoning || "暂无决策说明")}</p>
+      </div>
+    `)
+    .join("");
+  return `
+    <div class="settlement-summary" aria-label="结构化结算摘要">
+      <section class="settlement-card settlement-cash-card">
+        <div class="settlement-card-head"><h3>现金流桥</h3>${reconciliation}</div>
+        <div class="settlement-cash-total"><span>期初 ${formatMoneyCompact(settlement.opening_cash)}</span><strong>${formatSignedMoney(settlement.cash_change)}</strong><span>期末 ${formatMoneyCompact(settlement.closing_cash)}</span></div>
+        <div class="settlement-cash-list">${cashRows}</div>
+      </section>
+      <section class="settlement-card">
+        <div class="settlement-card-head"><h3>库存流转</h3><small>按产品核对</small></div>
+        <div class="settlement-flow-grid">
+          <div><span>期初成品</span><div>${quantityMapRows(settlement.opening_finished_inventory)}</div></div>
+          <div><span>生产完成</span><div>${quantityMapRows(settlement.production_completed)}</div></div>
+          <div><span>当日销售</span><div>${quantityMapRows(settlement.sales)}</div></div>
+          <div><span>期末成品</span><div>${quantityMapRows(settlement.closing_finished_inventory)}</div></div>
+        </div>
+        <div class="settlement-input-flow"><span>投入品到货</span><div>${quantityMapRows(settlement.input_arrivals)}</div><span>投入品消耗</span><div>${quantityMapRows(settlement.input_consumed)}</div></div>
+        <div class="settlement-contract-flow"><span>合同交付</span><div>${quantityMapRows(settlement.contract_delivered)}</div><span>合同缺口</span><div>${quantityMapRows(settlement.contract_breaches)}</div>${decimalNumber(settlement.contract_penalty) > 0 ? `<span>违约金</span><div class="settlement-contract-penalty">${formatMoneyCompact(settlement.contract_penalty)}</div>` : ""}</div>
+      </section>
+      <section class="settlement-card settlement-ai-card">
+        <div class="settlement-card-head"><h3>AI 竞争反应</h3><small>本日公开动作</small></div>
+        <div class="settlement-ai-list">${aiRows || '<div class="settlement-empty">本日没有可展示的 AI 动作。</div>'}</div>
+      </section>
+    </div>
+  `;
+}
+
+function quarterMetric(label, value) {
+  return `<div class="quarter-metric"><span>${escapeHtml(label)}</span><b>${escapeHtml(String(value))}</b></div>`;
+}
+
+function objectiveValue(objective) {
+  const current = decimalNumber(objective.current);
+  if (objective.unit === "比例") return formatPercent(current);
+  if (objective.unit === "元") return formatMoneyCompact(objective.current);
+  if (objective.unit === "天") return `${Math.round(current)} 天`;
+  return `${formatQuantityCompact(current, objective.unit || "项")}`;
+}
+
+export function renderQuarterResult(result) {
+  const el = document.getElementById("quarter-result");
+  if (!el) return;
+  if (!result) {
+    el.classList.add("hidden");
+    el.innerHTML = "";
+    return;
+  }
+  el.classList.remove("hidden");
+  const isBankrupt = result.status === "bankrupt";
+  const title = isBankrupt ? "季度提前结束：企业破产" : result.status === "victory" ? "季度完成：经营成功" : "季度完成：目标未全部达成";
+  const subtitle = isBankrupt ? "现金链或到期义务未能维持，下面是这局最重要的复盘信息。" : "90 天经营周期已经结束，下面是你的目标完成情况。";
+  const objectiveRows = (result.objectives || [])
+    .map((objective) => `
+      <div class="quarter-objective ${objective.completed ? "completed" : "incomplete"}">
+        <div class="quarter-objective-head"><span>${objective.completed ? "✓" : "○"} ${escapeHtml(objective.name)}</span><b>${objectiveValue(objective)}</b></div>
+        <div class="quarter-progress"><i style="width:${Math.round(decimalNumber(objective.progress) * 100)}%"></i></div>
+        <small>${escapeHtml(objective.description || "")}</small>
+      </div>
+    `)
+    .join("");
+  const metrics = result.metrics || {};
+  const decisions = (result.key_decisions || []).map((item) => `<li>${escapeHtml(item)}</li>`).join("") || "<li>暂无关键决策记录。</li>";
+  const risks = (result.key_risks || []).map((item) => `<li>${escapeHtml(item)}</li>`).join("") || "<li>暂无额外风险记录。</li>";
+  el.innerHTML = `
+    <div class="quarter-result-head">
+      <div><p class="eyebrow">QUARTER REVIEW</p><h2>${title}</h2><p>${subtitle}</p></div>
+      <div class="quarter-score"><span>季度评分</span><strong>${result.score}</strong><small>/ 100</small></div>
+    </div>
+    <div class="quarter-metrics">
+      ${quarterMetric("累计收入", formatMoneyCompact(metrics.cumulative_revenue))}
+      ${quarterMetric("累计利润", formatMoneyCompact(metrics.cumulative_profit))}
+      ${quarterMetric("期末现金", formatMoneyCompact(metrics.closing_cash))}
+      ${quarterMetric("期末负债", formatMoneyCompact(metrics.closing_debt))}
+      ${quarterMetric("合同履约", formatPercent(metrics.average_contract_fulfillment))}
+      ${quarterMetric("市场份额", formatPercent(metrics.market_share))}
+    </div>
+    <div class="quarter-objectives"><h3>目标完成情况</h3>${objectiveRows}</div>
+    <div class="quarter-review-columns">
+      <div><h3>做得好的地方</h3><ul>${decisions}</ul></div>
+      <div><h3>下季度要注意</h3><ul>${risks}</ul></div>
+    </div>
+  `;
+}
+
 export function renderMarketSummary() {
   const el = document.getElementById("market-summary");
   const market = store.gameState?.market;
@@ -104,12 +219,15 @@ export function renderDayResult(prevState, newState) {
   }
   el.classList.remove("hidden");
 
+  const player = newState.companies.find((c) => c.company_id === newState.player_company_id);
   const warnings = newState.warnings || [];
-  const warningHtml = warnings.length
-    ? `<div class="result-warnings">${warnings.map((w) => `<div class="result-warning"><span class="warning-mark" aria-hidden="true">!</span>${escapeHtml(w)}</div>`).join("")}</div>`
+  const playerWarnings = player ? warnings.filter((warning) => warning.includes(player.name) || warning.includes(newState.player_company_id)) : [];
+  const visibleWarnings = [...new Set([...playerWarnings, ...warnings])].slice(0, 4);
+  const hiddenWarningCount = Math.max(0, warnings.length - visibleWarnings.length);
+  const warningHtml = visibleWarnings.length
+    ? `<div class="result-warnings">${visibleWarnings.map((w) => `<div class="result-warning"><span class="warning-mark" aria-hidden="true">!</span>${escapeHtml(w)}</div>`).join("")}${hiddenWarningCount ? `<div class="result-warning-summary">另有 ${hiddenWarningCount} 条产业链提示已折叠显示。</div>` : ""}</div>`
     : "";
 
-  const player = newState.companies.find((c) => c.company_id === newState.player_company_id);
   const prevPlayer = prevState?.companies.find((c) => c.company_id === newState.player_company_id);
   const unit = player ? productUnit(player.primary_product_id) : "个";
 
@@ -159,8 +277,9 @@ export function renderDayResult(prevState, newState) {
 
   el.innerHTML = `
     <h2>第 ${newState.current_day} 天结算结果</h2>
-    ${warningHtml}
     <p class="result-report">${escapeHtml(newState.daily_report || "")}</p>
+    ${renderSettlementSummary(newState.settlement)}
+    ${warningHtml}
     <div class="result-grid">${gridItems.join("")}</div>
     ${txList ? `<div class="drawer-section-title">当日成交</div><div class="tx-list">${txList}</div>` : ""}
   `;

@@ -4,7 +4,7 @@ import json
 import uuid
 from pathlib import Path
 
-from backend.config import DATA_DIR, DEFAULT_GAME_SPEED, DEFAULT_STATUS
+from backend.config import DATA_DIR, DEFAULT_GAME_SPEED, DEFAULT_STATUS, DEMO_BALANCE_PROFILE
 from backend.database.db import dump_json, get_connection
 from backend.database.models import CompanyState, GameEvent, MarketState
 from backend.engine.product_catalog import prepare_realistic_seed
@@ -39,16 +39,50 @@ def seed_reference_data() -> None:
             raise FileNotFoundError(f"Missing required data file: {path}")
 
 
-def create_game_instance(player_company_id: str | None = None) -> str:
+SCENARIO_ID = "quarterly_v1"
+SCENARIO_TOTAL_DAYS = 90
+SAVE_SCHEMA_VERSION = 2
+
+
+def _validate_player_name(player_name: str, companies: list[CompanyState], selected_company_id: str) -> str:
+    normalized = player_name.strip()
+    if len(normalized) < 2 or len(normalized) > 20:
+        raise ValueError("企业名称长度必须为 2 到 20 个字符。")
+    if any(ord(character) < 32 or ord(character) == 127 for character in normalized):
+        raise ValueError("企业名称不能包含控制字符。")
+    existing_names = {
+        company.name.casefold()
+        for company in companies
+        if company.company_id != selected_company_id
+    }
+    if normalized.casefold() in existing_names:
+        raise ValueError("企业名称不能与其他企业重复。")
+    return normalized
+
+
+def create_game_instance(
+    player_company_id: str | None = None,
+    player_company_name: str | None = None,
+    company_template_id: str | None = None,
+    scenario_id: str = SCENARIO_ID,
+) -> str:
     seed_reference_data()
+    if scenario_id != SCENARIO_ID:
+        raise ValueError(f"未知季度场景：{scenario_id}")
     game_id = str(uuid.uuid4())
     companies = load_initial_companies()
     market = load_initial_market()
-    selected_player_company_id = player_company_id or "MID_A"
+    if player_company_id and company_template_id and player_company_id != company_template_id:
+        raise ValueError("玩家企业 ID 与企业模板不一致。")
+    selected_player_company_id = company_template_id or player_company_id or "MID_A"
     company_ids = {company.company_id for company in companies}
     if selected_player_company_id not in company_ids:
         raise ValueError(f"Unknown player company: {selected_player_company_id}")
+    selected_company = next(company for company in companies if company.company_id == selected_player_company_id)
+    selected_display_name = selected_company.name if player_company_name is None else _validate_player_name(player_company_name, companies, selected_player_company_id)
     prepare_realistic_seed(companies, market, selected_player_company_id)
+    selected_company = next(company for company in companies if company.company_id == selected_player_company_id)
+    selected_company.name = selected_display_name
 
     with get_connection() as connection:
         connection.execute(
@@ -58,7 +92,18 @@ def create_game_instance(player_company_id: str | None = None) -> str:
                 market.day,
                 DEFAULT_GAME_SPEED,
                 DEFAULT_STATUS,
-                dump_json({"source": "initial_data", "player_company_id": selected_player_company_id, "pending_plan": None, "unit_system": "real"}),
+                dump_json({
+                    "source": "initial_data",
+                    "player_company_id": selected_player_company_id,
+                    "player_company_name": selected_display_name,
+                    "company_template_id": selected_player_company_id,
+                    "scenario_id": scenario_id,
+                    "scenario_total_days": SCENARIO_TOTAL_DAYS,
+                    "pending_plan": None,
+                    "unit_system": "real",
+                    "balance_profile": DEMO_BALANCE_PROFILE,
+                    "save_schema_version": SAVE_SCHEMA_VERSION,
+                }),
             ),
         )
         save_day_snapshot(connection, game_id, market.day, market, companies, revenue_day_map={}, profit_day_map={})

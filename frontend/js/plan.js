@@ -1,4 +1,4 @@
-import { store, UiStatus, setUiStatus, playerCompany, productById, productCatalog, productName, productUnit } from "./store.js";
+import { store, UiStatus, setUiStatus, playerCompany, productById, productCatalog, productName, productUnit, companyName } from "./store.js";
 import { decimalNumber, formatMoney, formatMoneyCompact, formatQuantity, formatPercent, escapeHtml } from "./format.js";
 
 let onFormChange = () => {};
@@ -143,6 +143,24 @@ export function renderPlanForm() {
     )
     .join("");
   const externalProducts = Object.keys(market.external_demand || {});
+  const contractOffers = store.gameState.contract_offers || [];
+  const activeContracts = (company.contracts || []).filter((contract) => ["active", "partial"].includes(contract.status));
+  const activeContractRows = activeContracts.map((contract) => {
+    const remaining = Math.max(0, decimalNumber(contract.quantity) - decimalNumber(contract.delivered_quantity));
+    return `
+      <div class="contract-opportunity contract-active">
+        <div class="contract-opportunity-copy">
+          <strong>执行中 · ${escapeHtml(companyName(contract.buyer_id))}</strong>
+          <small>${escapeHtml(productName(contract.product_id))} 已交付 ${formatQuantity(contract.delivered_quantity, productUnit(contract.product_id))}，剩余 ${formatQuantity(remaining, productUnit(contract.product_id))}</small>
+          <small>第 ${contract.due_day} 天前交付 · 最低 ${Math.round(decimalNumber(contract.minimum_delivery_ratio) * 100)}% · 违约金 ${Math.round(decimalNumber(contract.penalty_rate) * 100)}%</small>
+        </div>
+        <select class="contract-action active-contract-action" data-contract-id="${escapeHtml(contract.contract_id)}" aria-label="处理执行中合同 ${escapeHtml(companyName(contract.buyer_id))}">
+          <option value="">继续执行</option>
+          <option value="cancel">取消合同</option>
+        </select>
+      </div>
+    `;
+  }).join("");
 
   supplyPage.innerHTML = `
     <div class="drawer-section-title">采购订单（原料到货有交付周期，在途货物不能立即投产）</div>
@@ -156,8 +174,29 @@ export function renderPlanForm() {
     <button type="button" class="btn btn-ghost btn-sm row-add" id="add-sale">+ 添加销售</button>
     <div class="field-hint">
       内部市场卖给产业链内其他企业；外部终端仅接受：${externalProducts.map((pid) => escapeHtml(productName(pid))).join("、") || "无"}。
-      销售合同功能规划中，暂不可用。
     </div>
+    <div class="drawer-section-title">合同机会（接受后形成真实交付义务）</div>
+    <div class="contract-opportunity-list" id="contract-opportunity-list">
+      ${contractOffers.length ? contractOffers.map((contract) => `
+        <div class="contract-opportunity">
+          <div class="contract-opportunity-copy">
+            <strong>${escapeHtml(companyName(contract.buyer_id))}</strong>
+            <small>${escapeHtml(productName(contract.product_id))} ${formatQuantity(contract.quantity, productUnit(contract.product_id))} · ${formatMoney(contract.unit_price)}/单位</small>
+            <small>第 ${contract.due_day} 天前交付 · 最低 ${Math.round(decimalNumber(contract.minimum_delivery_ratio) * 100)}% · 违约金 ${Math.round(decimalNumber(contract.penalty_rate) * 100)}%</small>
+          </div>
+          <select class="contract-action" data-contract-id="${escapeHtml(contract.contract_id)}" aria-label="处理合同 ${escapeHtml(companyName(contract.buyer_id))}">
+            <option value="">暂不处理</option>
+            <option value="accept">接受合同</option>
+            <option value="reject">拒绝合同</option>
+          </select>
+        </div>
+      `).join("") : '<div class="contract-empty">今天没有新的合同机会。</div>'}
+    </div>
+    <div class="drawer-section-title">执行中合同（可在本日计划中取消）</div>
+    <div class="contract-opportunity-list contract-active-list">
+      ${activeContractRows || '<div class="contract-empty">当前没有执行中的合同。</div>'}
+    </div>
+    <div class="field-hint">继续执行会在有成品时优先交付；取消后不再自动交付，已交付部分不会回滚。</div>
   `;
 
   const purchaseList = supplyPage.querySelector("#purchase-list");
@@ -361,6 +400,11 @@ export function prefillPlan(plan) {
     }
   });
 
+  (plan.contract_actions || []).forEach((action) => {
+    const select = supplyPage.querySelector(`.contract-action[data-contract-id="${CSS.escape(action.contract_id)}"]`);
+    if (select) select.value = action.action;
+  });
+
   const setVal = (id, value) => {
     const el = financePage.querySelector(`#${id}`);
     if (el) el.value = value ? String(decimalNumber(value)) : "";
@@ -406,13 +450,17 @@ export function readPlanFromForm() {
     }))
     .filter((sale) => sale.product_id && decimalNumber(sale.quantity) > 0);
 
+  const contractActions = [...supplyPage.querySelectorAll(".contract-action")]
+    .map((select) => ({ action: select.value, contract_id: select.dataset.contractId }))
+    .filter((action) => action.action && action.contract_id);
+
   const val = (id) => financePage.querySelector(`#${id}`)?.value || "0";
 
   return {
     production_plan: productionPlan,
     purchase_orders: purchaseOrders,
     sales_plan: salesPlan,
-    contract_actions: [],
+    contract_actions: contractActions,
     rd_budget: val("rd-budget"),
     capex_budget: val("capex-budget"),
     marketing_spend: "0",

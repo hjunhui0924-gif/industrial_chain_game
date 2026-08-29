@@ -1,8 +1,24 @@
+import { use, init } from "echarts/core";
+import { LineChart } from "echarts/charts";
+import { GridComponent, LegendComponent, TooltipComponent } from "echarts/components";
+import { CanvasRenderer } from "echarts/renderers";
+
+use([LineChart, GridComponent, LegendComponent, TooltipComponent, CanvasRenderer]);
+
 export function createTrendChart(element) {
-  const chart = echarts.init(element);
+  // The trend drawer is hidden on first paint. Initialising ECharts against a
+  // zero-sized element emits a warning and leaves a chart that may not resize
+  // correctly after the drawer opens, so create it only when it has a box.
+  let chart = null;
+  const ensureChart = () => {
+    if (!chart && element.clientWidth > 0 && element.clientHeight > 0) chart = init(element);
+    return chart;
+  };
   return {
     render(history) {
-      chart.setOption({
+      const instance = ensureChart();
+      if (!instance) return;
+      instance.setOption({
         backgroundColor: "transparent",
         grid: { left: 60, right: 70, top: 42, bottom: 28 },
         tooltip: {
@@ -73,7 +89,7 @@ export function createTrendChart(element) {
       });
     },
     resize() {
-      chart.resize();
+      chart?.resize();
     },
   };
 }

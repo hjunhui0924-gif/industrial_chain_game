@@ -8,7 +8,7 @@ from fastapi.staticfiles import StaticFiles
 
 from backend.api.routes import router as api_router
 from backend.api.websocket import manager
-from backend.config import FRONTEND_DIR
+from backend.config import FRONTEND_DIR, FRONTEND_DIST_DIR
 from backend.database.db import init_database
 
 
@@ -39,4 +39,5 @@ async def websocket_endpoint(websocket: WebSocket, game_id: str):
         manager.disconnect(websocket, game_id)
 
 
-app.mount("/", StaticFiles(directory=str(FRONTEND_DIR), html=True), name="frontend")
+FRONTEND_SERVE_DIR = FRONTEND_DIST_DIR if FRONTEND_DIST_DIR.exists() else FRONTEND_DIR
+app.mount("/", StaticFiles(directory=str(FRONTEND_SERVE_DIR), html=True), name="frontend")

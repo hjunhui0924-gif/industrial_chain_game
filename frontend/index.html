@@ -5,9 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#0b1020" />
     <title>电子产业链经营模拟</title>
-    <link rel="preconnect" href="https://cdn.jsdelivr.net" />
-    <link rel="stylesheet" href="/css/main.css?v=20260827" />
-    <script src="https://cdn.jsdelivr.net/npm/echarts@5/dist/echarts.min.js"></script>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   </head>
   <body>
     <div class="ambient-orb ambient-orb-a" aria-hidden="true"></div>
@@ -20,6 +18,7 @@
       </div>
       <div class="topbar-status">
         <span id="day-badge" class="day-badge">第 - 天</span>
+        <span id="quarter-badge" class="quarter-badge">季度 - / 90</span>
         <span id="plan-status-badge" class="plan-status-badge">未开始</span>
         <span class="world-status"><i class="status-dot"></i>本地产业服务器</span>
       </div>
@@ -52,6 +51,8 @@
           <span><i class="legend-swatch legend-player"></i>我的企业</span>
           <span><i class="legend-swatch legend-running"></i>运行中</span>
           <span><i class="legend-swatch legend-warn"></i>经营预警</span>
+          <span><i class="legend-swatch legend-route-real"></i>实际交易</span>
+          <span><i class="legend-swatch legend-route-road"></i>园区车流</span>
         </div>
       </section>
 
@@ -70,6 +71,7 @@
         </div>
 
         <section id="day-result" class="day-result hidden" aria-live="polite"></section>
+        <section id="quarter-result" class="quarter-result hidden" aria-live="polite"></section>
 
         <section class="plan-section">
           <div class="section-head">
@@ -148,10 +150,17 @@
     <div id="new-game-modal" class="modal-backdrop hidden">
       <div class="modal" role="dialog" aria-modal="true" aria-labelledby="new-game-title">
         <div class="modal-head">
-          <h2 id="new-game-title">选择你的企业</h2>
-          <p>你将经营其中一家，其余八家由 AI 驱动。破产即本局结束。</p>
+          <h2 id="new-game-title">创建你的企业</h2>
+          <p>先给自己的企业命名，再选择一个产业链经营模板。其余八家由 AI 驱动，破产即本局结束。</p>
+        </div>
+        <div class="create-identity-field">
+          <label for="player-company-name">企业名称</label>
+          <input id="player-company-name" type="text" minlength="2" maxlength="20" autocomplete="organization" placeholder="例如：星河芯源" aria-describedby="player-company-name-hint player-company-name-error" />
+          <div id="player-company-name-hint" class="field-hint">2～20 个字符。这个名称会显示在地图、日报、交易记录和存档中。</div>
+          <div id="player-company-name-error" class="create-field-error" aria-live="polite"></div>
         </div>
         <div id="company-picker" class="company-picker"></div>
+        <div id="template-preview" class="template-preview panel-empty">请选择一个企业模板，查看启动资金和季度起点。</div>
         <div class="modal-actions">
           <button id="cancel-new-game" class="btn btn-ghost">取消</button>
           <button id="confirm-new-game" class="btn btn-primary" disabled>开始经营</button>
@@ -161,6 +170,6 @@
 
     <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-    <script type="module" src="/js/main.js?v=20260827"></script>
+    <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

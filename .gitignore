@@ -11,6 +11,14 @@ env/
 # Test cache
 .pytest_cache/
 
+# Frontend dependencies and build output
+frontend/node_modules/
+frontend/dist/
+
+# Local visual verification artifacts
+work/*.png
+work/*.log
+
 # Local database and runtime data
 data/
 *.db

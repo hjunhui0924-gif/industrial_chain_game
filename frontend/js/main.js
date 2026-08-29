@@ -6,34 +6,35 @@ import {
   renderPlayerHeader,
   renderPlayerMetrics,
   renderDayResult,
+  renderQuarterResult,
   renderDecisions,
   renderLedger,
   renderEvents,
   renderSaves,
   renderCompanyDrawer,
 } from "./render.js";
-import { createTrendChart } from "./charts.js";
-import { createNetworkChart } from "./network.js";
 import { connectGameSocket } from "./websocket.js";
-import { strategyLabel, escapeHtml } from "./format.js";
+import { strategyLabel, escapeHtml, formatMoneyCompact, formatQuantityCompact } from "./format.js";
 
 const STORAGE_KEY = "chip-game:last-game-id";
 
 // ---------- 新建游戏可选企业（与后端种子数据一致） ----------
 const COMPANY_CHOICES = [
-  { id: "UPSTREAM_A", name: "中芯绿色", tier: "upstream", strategy: "conservative", product: "硅片", desc: "上游硅片供应商，产业链最源头。" },
-  { id: "UPSTREAM_B", name: "北方华创", tier: "upstream", strategy: "rd_focused", product: "制造设备", desc: "上游设备商，单价高、周期长。" },
-  { id: "UPSTREAM_C", name: "雅克科技", tier: "upstream", strategy: "aggressive", product: "特种气体", desc: "上游材料商，激进扩张。" },
-  { id: "MID_A", name: "中芯国际", tier: "midstream", strategy: "conservative", product: "成熟制程芯片", desc: "中游晶圆代工龙头，现金雄厚。" },
-  { id: "MID_B", name: "华虹半导体", tier: "midstream", strategy: "conservative", product: "成熟制程芯片", desc: "中游特色工艺代工。" },
-  { id: "MID_C", name: "海思半导体", tier: "midstream", strategy: "rd_focused", product: "成熟制程芯片", desc: "中游研发驱动型。" },
-  { id: "DOWN_A", name: "长电科技", tier: "downstream", strategy: "conservative", product: "封装芯片", desc: "下游封测龙头，直面终端需求。" },
-  { id: "DOWN_B", name: "华天科技", tier: "downstream", strategy: "aggressive", product: "封装芯片", desc: "下游量产封测，激进报价。" },
-  { id: "DOWN_C", name: "韦尔股份", tier: "downstream", strategy: "rd_focused", product: "封装芯片", desc: "下游分销与模组，重视研发。" },
+  { id: "UPSTREAM_A", name: "材料保供型", tier: "upstream", strategy: "conservative", product: "硅片", desc: "上游材料角色，优先稳定供货和现金安全。" },
+  { id: "UPSTREAM_B", name: "设备研发型", tier: "upstream", strategy: "rd_focused", product: "制造设备", desc: "设备周期较长，用研发换取长期竞争力。" },
+  { id: "UPSTREAM_C", name: "材料抢单型", tier: "upstream", strategy: "aggressive", product: "特种气体", desc: "通过价格和交期争取订单，波动更大。" },
+  { id: "MID_A", name: "成熟制程龙头型", tier: "midstream", strategy: "conservative", product: "成熟制程芯片", desc: "产能和客户基础较强，适合第一次体验。" },
+  { id: "MID_B", name: "特色工艺稳健型", tier: "midstream", strategy: "conservative", product: "成熟制程芯片", desc: "订单较稳定，需要谨慎安排库存和扩产。" },
+  { id: "MID_C", name: "研发追赶型", tier: "midstream", strategy: "rd_focused", product: "成熟制程芯片", desc: "前期研发投入较高，争取长期技术溢价。" },
+  { id: "DOWN_A", name: "封测保供型", tier: "downstream", strategy: "conservative", product: "封装芯片", desc: "优先保障交付和客户关系，适合稳健经营。" },
+  { id: "DOWN_B", name: "封测抢量型", tier: "downstream", strategy: "aggressive", product: "封装芯片", desc: "积极报价争取订单，库存和现金波动更明显。" },
+  { id: "DOWN_C", name: "模组研发型", tier: "downstream", strategy: "rd_focused", product: "封装芯片", desc: "面向高附加值需求，研发换取产品竞争力。" },
 ];
 
 let planFormKey = null; // `${gameId}:${day}`，避免刷新时覆盖用户正在编辑的表单
 let pickedCompanyId = null;
+let templatePreviews = [];
+let templatePreviewsPromise = null;
 let toastTimer = null;
 
 // ---------- DOM ----------
@@ -48,19 +49,73 @@ const newGameBtn = $("new-game");
 const modal = $("new-game-modal");
 const companyPicker = $("company-picker");
 const confirmNewGameBtn = $("confirm-new-game");
+const playerCompanyNameInput = $("player-company-name");
+const playerCompanyNameError = $("player-company-name-error");
+const templatePreview = $("template-preview");
 const companyDrawer = $("company-drawer");
 const opsDrawer = $("ops-panel");
 const bottomDrawer = $("bottom-drawer");
 
-const networkChart = createNetworkChart($("network-chart"), ({ company }) => {
+// Keep the application shell and REST flow available while the heavier
+// Three.js map chunk is fetched. The map is still started immediately after
+// bootstrap, but it no longer blocks the first DOM paint on the full renderer
+// bundle. These no-op methods also let state loading finish if the map chunk
+// is still in flight.
+let networkChart = {
+  render() {},
+  selectCompany() {},
+  showEmptyState() {},
+  resize() {},
+  destroy() {},
+};
+let networkChartReady = null;
+let networkChartLoaded = false;
+
+const handleCompanyClick = ({ company }) => {
   store.selectedCompanyId = company.company_id;
   closeOpsDrawer();
   closeBottomDrawer();
   openCompanyDrawer();
   renderCompanyDrawer(company);
-  renderMap();
-});
-const trendChart = createTrendChart($("trend-chart"));
+  // Selection is a presentation-only change. Let the map update its ring,
+  // route focus and DOM nameplates in place instead of rebuilding the entire
+  // Three.js scene and reloading all transient geometry.
+  networkChart.selectCompany(company.company_id);
+};
+
+function ensureNetworkChart() {
+  if (networkChartReady) return networkChartReady;
+  networkChartReady = import("./network.js")
+    .then(({ createNetworkChart }) => {
+      networkChart = createNetworkChart($("network-chart"), handleCompanyClick);
+      networkChartLoaded = true;
+      if (store.gameState) renderMap();
+      else networkChart.showEmptyState();
+      return networkChart;
+    })
+    .catch((error) => {
+      // Keep the rest of the game usable enough to show an actionable error;
+      // a broken map asset should not become an unhandled promise rejection.
+      console.error("产业园区地图加载失败", error);
+      const host = $("network-chart");
+      host.innerHTML = '<div class="scene-empty">地图资源加载失败，请刷新页面重试。</div>';
+      return networkChart;
+    });
+  return networkChartReady;
+}
+
+let trendChart = { render() {}, resize() {} };
+let trendChartPromise = null;
+
+async function ensureTrendChart() {
+  if (!trendChartPromise) {
+    trendChartPromise = import("./charts.js").then(({ createTrendChart }) => {
+      trendChart = createTrendChart($("trend-chart"));
+      return trendChart;
+    });
+  }
+  return trendChartPromise;
+}
 
 window.addEventListener("resize", () => trendChart.resize());
 
@@ -79,7 +134,7 @@ function syncButtons() {
   const status = store.uiStatus;
   const hasGame = Boolean(store.gameId && store.gameState);
   const canEdit = [UiStatus.PLAN_REQUIRED, UiStatus.PLAN_EDITING, UiStatus.PLAN_SUBMITTED, UiStatus.DAY_RESULT].includes(status);
-  $("open-plan-drawer").disabled = !hasGame || status === UiStatus.GAME_OVER;
+  $("open-plan-drawer").disabled = !hasGame || [UiStatus.GAME_OVER, UiStatus.GAME_COMPLETE].includes(status);
   validateBtn.disabled = !canEdit;
   submitBtn.disabled = !canEdit;
   stepBtn.disabled = status !== UiStatus.PLAN_SUBMITTED;
@@ -90,16 +145,20 @@ function syncButtons() {
 
   if (!hasGame) {
     dayBadge.textContent = "第 - 天";
+    $("quarter-badge").textContent = "季度 - / 90";
     planStatusBadge.textContent = "未开始";
     planStatusBadge.className = "plan-status-badge";
     return;
   }
   dayBadge.textContent = `第 ${store.gameState.current_day} 天`;
+  const scenario = store.gameState.scenario || { current_day: store.gameState.current_day, total_days: 90 };
+  $("quarter-badge").textContent = `季度 ${scenario.current_day || store.gameState.current_day} / ${scenario.total_days || 90}`;
   const planStatus = store.gameState.player_plan_status;
   const labelMap = {
     required: "待提交计划",
     submitted: "计划已提交",
     game_over: "游戏结束",
+    completed: "季度已完成",
     not_required: "进行中",
   };
   planStatusBadge.textContent = labelMap[planStatus] || planStatus;
@@ -114,6 +173,7 @@ function renderAll({ rebuildPlanForm = false } = {}) {
   renderPlayerMetrics();
   renderEvents();
   renderMap();
+  renderQuarterResult(gs?.quarter_result || null);
   if (gs) {
     const key = `${gs.game_id}:${gs.current_day}`;
     if (rebuildPlanForm || key !== planFormKey) {
@@ -128,6 +188,10 @@ function renderAll({ rebuildPlanForm = false } = {}) {
 function renderMap() {
   const gs = store.gameState;
   if (!gs) return;
+  if (!networkChartLoaded) {
+    void ensureNetworkChart();
+    return;
+  }
   networkChart.render(gs, {
     selectedCompanyId: store.selectedCompanyId,
     companyEvents: buildCompanyEvents(gs.events || []),
@@ -147,12 +211,13 @@ function buildCompanyEvents(events) {
 
 function renderEmptyState() {
   planFormKey = null;
-  document.getElementById("network-chart").innerHTML = '<div class="scene-empty">新建游戏或读取存档后，园区地图将在这里展开。</div>';
+  networkChart.showEmptyState();
   renderMarketSummary();
   renderPlayerHeader();
   renderPlayerMetrics();
   renderEvents();
   renderDayResult(null, null);
+  renderQuarterResult(null);
   clearValidation();
   renderPlanForm();
   syncButtons();
@@ -248,8 +313,17 @@ async function enterGame(gameId) {
 }
 
 async function createGame() {
+  const playerCompanyName = playerCompanyNameInput.value.trim();
+  if (!pickedCompanyId || playerCompanyName.length < 2 || playerCompanyName.length > 20) {
+    syncCreateForm();
+    return;
+  }
   try {
-    const payload = await api.createGame(pickedCompanyId);
+    const payload = await api.createGame({
+      companyTemplateId: pickedCompanyId,
+      playerCompanyName,
+      scenarioId: "quarterly_v1",
+    });
     closeModal();
     await enterGame(payload.game_id);
     toast(`游戏已创建，你正在经营 ${playerCompany()?.name || payload.player_company_id}。`);
@@ -267,13 +341,22 @@ async function stepGame() {
     const newState = await api.step(store.gameId);
     store.gameState = newState;
     syncStatusFromState();
-    if (store.uiStatus !== UiStatus.GAME_OVER) {
+    // Keep terminal states terminal. In particular, the 90th-day response
+    // already carries `player_plan_status = completed`; changing it to
+    // DAY_RESULT here would briefly re-enable plan controls until the next
+    // reload and let the player reopen a finished quarter.
+    if (![UiStatus.GAME_OVER, UiStatus.GAME_COMPLETE].includes(store.uiStatus)) {
       setUiStatus(UiStatus.DAY_RESULT);
     }
     await Promise.all([refreshHistory(), refreshDecisions(), refreshLedger()]);
     renderAll();
     renderDayResult(store.previousState, newState);
+    renderQuarterResult(newState.quarter_result);
     openOpsDrawer();
+    // A new settlement is the player's next decision context. Reset the
+    // drawer to its summary instead of leaving it scrolled near the submit
+    // buttons from the previous plan.
+    opsDrawer.scrollTop = 0;
     if (newState.player_plan_status === "game_over") {
       const player = newState.companies.find((c) => c.company_id === newState.player_company_id);
       toast(`企业破产：${player?.bankruptcy_reason || "资金链断裂"}`, true);
@@ -334,7 +417,7 @@ async function submitPlan() {
 
 async function saveCurrentGame() {
   try {
-    await api.saveGame(store.gameId, `第${store.gameState.current_day}天存档`);
+    await api.saveGame(store.gameId, `${playerCompany()?.name || "企业"}·第${store.gameState.current_day}天存档`);
     await refreshSaves();
     toast("存档已保存。");
     setBottomPanel("saves");
@@ -367,7 +450,11 @@ async function deleteSave(slotId) {
 // ---------- 新建游戏弹窗 ----------
 function openModal() {
   pickedCompanyId = null;
+  playerCompanyNameInput.value = "";
+  playerCompanyNameError.textContent = "";
   confirmNewGameBtn.disabled = true;
+  templatePreview.className = "template-preview panel-empty";
+  templatePreview.textContent = "请选择一个企业模板，查看启动资金和季度起点。";
   const tiers = [
     { key: "upstream", label: "上游 · 材料与设备" },
     { key: "midstream", label: "中游 · 晶圆制造" },
@@ -390,6 +477,60 @@ function openModal() {
     })
     .join("");
   modal.classList.remove("hidden");
+  void loadTemplatePreviews();
+}
+
+function syncCreateForm() {
+  const rawName = playerCompanyNameInput.value;
+  const name = rawName.trim();
+  let error = "";
+  if (rawName && name.length < 2) error = "企业名称至少需要 2 个字符。";
+  else if (name.length > 20) error = "企业名称不能超过 20 个字符。";
+  else if ([...name].some((character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127)) error = "企业名称不能包含控制字符。";
+  playerCompanyNameError.textContent = error;
+  confirmNewGameBtn.disabled = !pickedCompanyId || !name || Boolean(error);
+}
+
+async function loadTemplatePreviews() {
+  if (!templatePreviewsPromise) {
+    templatePreviewsPromise = api.getTemplates()
+      .then((payload) => {
+        templatePreviews = payload.templates || [];
+        renderTemplatePreview();
+        return templatePreviews;
+      })
+      .catch(() => {
+        templatePreviews = [];
+        renderTemplatePreview();
+        return templatePreviews;
+      });
+  }
+  await templatePreviewsPromise;
+}
+
+function renderTemplatePreview() {
+  if (!pickedCompanyId) return;
+  const preview = templatePreviews.find((item) => item.template_id === pickedCompanyId);
+  const choice = COMPANY_CHOICES.find((item) => item.id === pickedCompanyId);
+  if (!preview) {
+    templatePreview.className = "template-preview panel-empty";
+    templatePreview.textContent = choice ? `${choice.name}：${choice.desc}` : "模板信息加载中。";
+    return;
+  }
+  templatePreview.className = "template-preview";
+  templatePreview.innerHTML = `
+    <div class="template-preview-head">
+      <strong>${escapeHtml(preview.template_name)}</strong>
+      <span>${escapeHtml(preview.primary_product_name)} · ${escapeHtml(preview.quantity_unit)}</span>
+    </div>
+    <p>${escapeHtml(preview.description)}</p>
+    <div class="template-preview-stats">
+      <span>启动资金 <b>${formatMoneyCompact(preview.cash)}</b></span>
+      <span>负债 <b>${formatMoneyCompact(preview.debt)}</b></span>
+      <span>产能 <b>${formatQuantityCompact(preview.capacity, preview.quantity_unit)}/天</b></span>
+      <span>现金跑道 <b>${Math.round(Number(preview.cash_runway))} 天</b></span>
+    </div>
+  `;
 }
 
 function closeModal() {
@@ -437,7 +578,7 @@ const PANEL_LOADERS = {
   ledger: refreshLedger,
   trend: async () => {
     await refreshHistory();
-    renderTrend();
+    await renderTrend();
   },
 };
 
@@ -466,19 +607,21 @@ function syncDrawer() {
   }
   if (panel === "trend") {
     requestAnimationFrame(() => {
-      renderTrend();
+      void renderTrend();
       trendChart.resize();
     });
   }
 }
 
-function renderTrend() {
+async function renderTrend() {
   const el = $("trend-chart");
   if (!store.history.days.length) {
     el.innerHTML = '<div class="panel-empty">当前还没有趋势数据。</div>';
     return;
   }
   if (el.querySelector(".panel-empty")) el.innerHTML = "";
+  await ensureTrendChart();
+  if (store.activeBottomPanel !== "trend") return;
   trendChart.render(store.history);
 }
 
@@ -488,12 +631,14 @@ $("open-plan-drawer").addEventListener("click", openOpsDrawer);
 $("close-ops-drawer").addEventListener("click", closeOpsDrawer);
 $("cancel-new-game").addEventListener("click", closeModal);
 confirmNewGameBtn.addEventListener("click", createGame);
+playerCompanyNameInput.addEventListener("input", syncCreateForm);
 companyPicker.addEventListener("click", (event) => {
   const card = event.target.closest(".picker-card");
   if (!card) return;
   pickedCompanyId = card.dataset.companyId;
   companyPicker.querySelectorAll(".picker-card").forEach((el) => el.classList.toggle("selected", el === card));
-  confirmNewGameBtn.disabled = false;
+  renderTemplatePreview();
+  syncCreateForm();
 });
 modal.addEventListener("click", (event) => {
   if (event.target === modal) closeModal();
@@ -534,6 +679,7 @@ $("save-list").addEventListener("click", (event) => {
 // ---------- 启动 ----------
 async function bootstrap() {
   initPlanForm(() => syncButtons());
+  void ensureNetworkChart();
   renderEmptyState();
   await refreshSaves();
 
@@ -546,14 +692,9 @@ async function bootstrap() {
       window.localStorage.removeItem(STORAGE_KEY);
     }
   }
-  try {
-    const latest = await api.getLatestGame();
-    if (latest.game_id) {
-      await enterGame(latest.game_id);
-    }
-  } catch {
-    // 后端未启动或无历史游戏，保持空态
-  }
+  // Do not silently open the most recent database game on a first visit. The
+  // player must explicitly start a quarter or choose a save, otherwise an
+  // old company's cash and day count look like unexplained initial state.
 }
 
 bootstrap();

@@ -1,9 +1,9 @@
 from decimal import Decimal
 
-from backend.database.models import CompanyPlan, CompanyState, ProductionPlan, PurchaseOrder, SalesPlan, MarketState
+from backend.database.models import CompanyPlan, CompanyState, Contract, ProductionPlan, PurchaseOrder, SalesPlan, MarketState
 from backend.database.init_db import load_initial_companies, load_initial_market
 from backend.engine.default_agent import build_default_plans
-from backend.engine.product_catalog import initialize_company_state
+from backend.engine.product_catalog import daily_cash_burn, initialize_company_state, prepare_realistic_seed
 from backend.engine.supply_chain_engine import run_supply_chain_day, validate_company_plan
 
 
@@ -67,6 +67,34 @@ def test_production_consumes_inputs_and_completes_after_production_cycle():
     assert company.finished_inventory["chip_28nm"] == Decimal("20.00")
 
 
+def test_realistic_seed_starts_each_company_with_one_quarter_of_normal_cash():
+    companies = load_initial_companies()
+    market = load_initial_market()
+
+    prepare_realistic_seed(companies, market, "MID_A")
+
+    assert len(companies) == 9
+    for company in companies:
+        assert Decimal("89.99") <= company.cash_runway <= Decimal("90.01")
+        assert company.cash > 0
+        assert company.debt >= 0
+        assert company.cash_runway == (company.cash / daily_cash_burn(company)).quantize(Decimal("0.01"))
+
+
+def test_plan_forecast_accounts_for_variable_production_cost():
+    company = build_company("MID_A", cash="10000")
+    plan = CompanyPlan(
+        company_id="MID_A",
+        day=2,
+        production_plan=[ProductionPlan(product_id="chip_28nm", quantity=20)],
+    )
+
+    validation = validate_company_plan(company, plan, build_market())
+
+    assert validation.valid is True
+    assert validation.forecast["cash_after_plan"] == Decimal("9980.00")
+
+
 def test_external_market_consumes_downstream_product_and_pays_revenue():
     company = build_company("DOWN_A")
     company.finished_inventory = {"packaged_chip": Decimal("20")}
@@ -82,6 +110,34 @@ def test_external_market_consumes_downstream_product_and_pays_revenue():
     assert result.transactions[0].buyer_id == "EXTERNAL_MARKET"
     assert result.revenue_day["DOWN_A"] == Decimal("400.00")
     assert company.finished_inventory["packaged_chip"] == Decimal("10.00")
+
+
+def test_contract_breaches_only_below_minimum_delivery_and_charges_penalty():
+    seller = build_company("MID_A")
+    buyer = build_company("DOWN_A")
+    seller.contracts = [
+        Contract(
+            contract_id="CON-MINIMUM-1",
+            seller_id="MID_A",
+            buyer_id="DOWN_A",
+            product_id="chip_28nm",
+            quantity=Decimal("10"),
+            unit_price=Decimal("30"),
+            offer_day=1,
+            delivery_start_day=2,
+            due_day=2,
+            minimum_delivery_ratio=Decimal("0.8"),
+            penalty_rate=Decimal("0.08"),
+            status="active",
+            accepted_day=1,
+        )
+    ]
+
+    result = run_supply_chain_day([seller, buyer], build_market(), [CompanyPlan(company_id="MID_A"), CompanyPlan(company_id="DOWN_A")], 2)
+
+    assert seller.contracts[0].status == "breached"
+    assert result.contract_breaches_by_company["MID_A"]["CON-MINIMUM-1"] == Decimal("8.00")
+    assert result.contract_penalty_by_company["MID_A"] == Decimal("19.20")
 
 
 def test_purchase_is_shipped_first_and_paid_when_it_arrives():
@@ -146,3 +202,22 @@ def test_demo_baseline_runs_thirty_days_without_collapsing_the_market():
     assert external_sales > 0
     assert market.product_prices["chip_28nm"] > 0
     assert not all(company.status == "bankrupt" for company in companies)
+
+
+def test_all_player_templates_survive_a_ninety_day_autopilot_smoke_check():
+    player_ids = ("UPSTREAM_A", "UPSTREAM_B", "UPSTREAM_C", "MID_A", "MID_B", "MID_C", "DOWN_A", "DOWN_B", "DOWN_C")
+    for player_id in player_ids:
+        companies = load_initial_companies()
+        market = load_initial_market()
+        prepare_realistic_seed(companies, market, player_id)
+        player = next(company for company in companies if company.company_id == player_id)
+        transaction_days = 0
+        for day in range(2, 91):
+            market.day = day
+            result = run_supply_chain_day(companies, market, build_default_plans(companies, market, day), day)
+            transaction_days += bool(result.transactions)
+
+        assert player.status != "bankrupt", player_id
+        assert transaction_days >= 20, player_id
+        assert player.cash_runway > 0, player_id
+        assert all(price > 0 for price in market.product_prices.values()), player_id

@@ -4,21 +4,39 @@ from fastapi import APIRouter, HTTPException, Response
 
 from backend.api.websocket import manager
 from backend.database.init_db import create_game_instance
-from backend.database.models import AgentDecisionListResponse, CompanyPlan, CreateGameRequest, CreateGameResponse, FinanceLedgerResponse, GameState, InterveneRequest, PlanValidationResponse, ResumeGameResponse, SaveGameRequest, SaveGameResponse, SaveSlotListResponse, TrendHistoryResponse
+from backend.database.models import AgentDecisionListResponse, CompanyPlan, CompanyTemplateListResponse, CreateGameRequest, CreateGameResponse, FinanceLedgerResponse, GameState, InterveneRequest, PlanValidationResponse, ResumeGameResponse, SaveGameRequest, SaveGameResponse, SaveSlotListResponse, TrendHistoryResponse
 from backend.game_service import GameOverError, PlanRequiredError, delete_save, get_agent_decisions, get_game_state, get_latest_game_id, get_player_ledger, get_player_plan_validation, get_trend_history, list_saves, load_game, save_game, step_game, submit_player_plan
+from backend.engine.product_catalog import template_payload
 from backend.utils import to_jsonable
 
 router = APIRouter()
 
 
+@router.get("/game/templates", response_model=CompanyTemplateListResponse)
+def game_templates() -> CompanyTemplateListResponse:
+    return CompanyTemplateListResponse(templates=template_payload())
+
+
 @router.post("/game/new", response_model=CreateGameResponse)
 def create_game(request: CreateGameRequest | None = None) -> CreateGameResponse:
     try:
-        game_id = create_game_instance(request.player_company_id if request else None)
+        game_id = create_game_instance(
+            player_company_id=request.player_company_id if request else None,
+            player_company_name=request.player_company_name if request else None,
+            company_template_id=request.company_template_id if request else None,
+            scenario_id=request.scenario_id if request else "quarterly_v1",
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     state = get_game_state(game_id)
-    return CreateGameResponse(game_id=game_id, current_day=state.current_day, player_company_id=state.player_company_id)
+    return CreateGameResponse(
+        game_id=game_id,
+        current_day=state.current_day,
+        player_company_id=state.player_company_id,
+        player_company_name=state.player_company_name,
+        company_template_id=state.company_template_id,
+        scenario=state.scenario,
+    )
 
 
 @router.get("/game/latest", response_model=ResumeGameResponse)

@@ -7,6 +7,7 @@ export const UiStatus = {
   PLAN_SUBMITTED: "PLAN_SUBMITTED",
   SETTLING: "SETTLING",
   DAY_RESULT: "DAY_RESULT",
+  GAME_COMPLETE: "GAME_COMPLETE",
   GAME_OVER: "GAME_OVER",
 };
 
@@ -70,6 +71,8 @@ export function syncStatusFromState() {
   const planStatus = store.gameState.player_plan_status;
   if (planStatus === "game_over") {
     setUiStatus(UiStatus.GAME_OVER);
+  } else if (planStatus === "completed") {
+    setUiStatus(UiStatus.GAME_COMPLETE);
   } else if (planStatus === "submitted") {
     setUiStatus(UiStatus.PLAN_SUBMITTED);
   } else {

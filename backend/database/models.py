@@ -51,6 +51,24 @@ class ContractAction(BaseModel):
     contract_id: str
 
 
+class Contract(BaseModel):
+    contract_id: str
+    seller_id: str
+    buyer_id: str
+    product_id: str
+    quantity: Decimal
+    unit_price: Decimal
+    offer_day: int
+    delivery_start_day: int
+    due_day: int
+    minimum_delivery_ratio: Decimal = Decimal("0.80")
+    penalty_rate: Decimal = Decimal("0.08")
+    delivered_quantity: Decimal = Decimal("0")
+    status: Literal["offered", "active", "completed", "partial", "breached", "rejected", "cancelled"] = "offered"
+    accepted_day: int | None = None
+    breach_penalty: Decimal = Decimal("0")
+
+
 class ProductionBatch(BaseModel):
     batch_id: str
     product_id: str
@@ -115,6 +133,33 @@ class LedgerEntry(BaseModel):
     description: str = ""
 
 
+class SettlementCashFlow(BaseModel):
+    category: str
+    amount: Decimal
+    description: str = ""
+
+
+class SettlementSummary(BaseModel):
+    day: int
+    opening_cash: Decimal
+    closing_cash: Decimal
+    cash_change: Decimal
+    cash_flow: list[SettlementCashFlow] = Field(default_factory=list)
+    opening_finished_inventory: dict[str, Decimal] = Field(default_factory=dict)
+    closing_finished_inventory: dict[str, Decimal] = Field(default_factory=dict)
+    production_started: dict[str, Decimal] = Field(default_factory=dict)
+    production_completed: dict[str, Decimal] = Field(default_factory=dict)
+    input_arrivals: dict[str, Decimal] = Field(default_factory=dict)
+    input_consumed: dict[str, Decimal] = Field(default_factory=dict)
+    sales: dict[str, Decimal] = Field(default_factory=dict)
+    contract_delivered: dict[str, Decimal] = Field(default_factory=dict)
+    contract_breaches: dict[str, Decimal] = Field(default_factory=dict)
+    contract_penalty: Decimal = Decimal("0")
+    ai_reactions: list[dict[str, Any]] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    reconciliation: dict[str, Decimal] = Field(default_factory=dict)
+
+
 class CompanyPlan(BaseModel):
     company_id: str = ""
     day: int = 0
@@ -164,12 +209,14 @@ class CompanyState(BaseModel):
     customer_relations: dict[str, Decimal] = Field(default_factory=dict)
     memory_summary: str = ""
     player_controlled: bool = False
+    template_id: str = ""
     primary_product_id: str = ""
     input_inventory: dict[str, Decimal] = Field(default_factory=dict)
     finished_inventory: dict[str, Decimal] = Field(default_factory=dict)
     inbound_shipments: list[Shipment] = Field(default_factory=list)
     production_queue: list[ProductionBatch] = Field(default_factory=list)
     active_orders: list[SupplyOrder] = Field(default_factory=list)
+    contracts: list[Contract] = Field(default_factory=list)
     rd_projects: list[RdProject] = Field(default_factory=list)
     capex_projects: list[CapexProject] = Field(default_factory=list)
     finance_ledger: list[LedgerEntry] = Field(default_factory=list)
@@ -204,6 +251,59 @@ class MarketState(BaseModel):
         "packaged_chip": Decimal("44"),
     })
     external_demand: dict[str, Decimal] = Field(default_factory=lambda: {"packaged_chip": Decimal("6000000")})
+
+
+class QuarterObjective(BaseModel):
+    objective_id: str
+    name: str
+    description: str = ""
+    weight: int = 0
+    target: Any = None
+    current: Any = None
+    progress: Decimal = Decimal("0")
+    completed: bool = False
+    unit: str = ""
+
+
+class ScenarioState(BaseModel):
+    scenario_id: str = "quarterly_v1"
+    name: str = "季度经营：90 天"
+    current_day: int = 1
+    total_days: int = 90
+    remaining_days: int = 90
+    status: Literal["running", "completed", "bankrupt"] = "running"
+    score: int = 0
+    objectives: list[QuarterObjective] = Field(default_factory=list)
+
+
+class QuarterResult(BaseModel):
+    scenario_id: str = "quarterly_v1"
+    status: Literal["victory", "completed", "bankrupt"]
+    current_day: int
+    total_days: int
+    score: int = 0
+    objectives: list[QuarterObjective] = Field(default_factory=list)
+    metrics: dict[str, Any] = Field(default_factory=dict)
+    key_decisions: list[str] = Field(default_factory=list)
+    key_risks: list[str] = Field(default_factory=list)
+
+
+class CompanyTemplatePreview(BaseModel):
+    template_id: str
+    template_name: str
+    description: str = ""
+    tier: Tier
+    strategy: Strategy
+    primary_product_id: str
+    primary_product_name: str
+    quantity_unit: str
+    capacity: Decimal
+    capacity_utilization: Decimal
+    inventory: Decimal
+    cash: Decimal
+    debt: Decimal
+    fixed_cost_daily: Decimal
+    cash_runway: Decimal
 
 
 class AgentIntent(BaseModel):
@@ -259,7 +359,13 @@ class GameState(BaseModel):
     events: list[dict[str, Any]] = Field(default_factory=list)
     daily_report: str = ""
     player_company_id: str | None = None
-    player_plan_status: Literal["not_required", "required", "submitted", "game_over"] = "not_required"
+    player_company_name: str = ""
+    company_template_id: str = ""
+    scenario: ScenarioState = Field(default_factory=ScenarioState)
+    settlement: SettlementSummary | None = None
+    quarter_result: QuarterResult | None = None
+    contract_offers: list[Contract] = Field(default_factory=list)
+    player_plan_status: Literal["not_required", "required", "submitted", "completed", "game_over"] = "not_required"
     pending_plan: CompanyPlan | None = None
     products: list[dict[str, Any]] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
@@ -269,10 +375,20 @@ class CreateGameResponse(BaseModel):
     game_id: str
     current_day: int
     player_company_id: str | None = None
+    player_company_name: str = ""
+    company_template_id: str = ""
+    scenario: ScenarioState = Field(default_factory=ScenarioState)
 
 
 class CreateGameRequest(BaseModel):
     player_company_id: str | None = None
+    player_company_name: str | None = None
+    company_template_id: str | None = None
+    scenario_id: str = "quarterly_v1"
+
+
+class CompanyTemplateListResponse(BaseModel):
+    templates: list[CompanyTemplatePreview] = Field(default_factory=list)
 
 
 class PlanValidationResponse(BaseModel):

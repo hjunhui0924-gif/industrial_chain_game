@@ -16,7 +16,7 @@ from backend.database.models import (
     SupplyOrder,
     TransactionRecord,
 )
-from backend.engine.product_catalog import get_product, initialize_company_state, product_price
+from backend.engine.product_catalog import daily_cash_burn, get_product, initialize_company_state, product_price
 from backend.utils import clamp, quantize_money, quantize_quantity, quantize_ratio
 
 
@@ -41,6 +41,13 @@ class SupplyChainResult:
     supply_by_product: dict[str, Decimal] = field(default_factory=lambda: defaultdict(lambda: Decimal("0")))
     warnings: list[str] = field(default_factory=list)
     unpaid_by_company: dict[str, Decimal] = field(default_factory=lambda: defaultdict(lambda: Decimal("0")))
+    production_started_by_company: dict[str, dict[str, Decimal]] = field(default_factory=lambda: defaultdict(lambda: defaultdict(lambda: Decimal("0"))))
+    production_completed_by_company: dict[str, dict[str, Decimal]] = field(default_factory=lambda: defaultdict(lambda: defaultdict(lambda: Decimal("0"))))
+    input_arrivals_by_company: dict[str, dict[str, Decimal]] = field(default_factory=lambda: defaultdict(lambda: defaultdict(lambda: Decimal("0"))))
+    input_consumed_by_company: dict[str, dict[str, Decimal]] = field(default_factory=lambda: defaultdict(lambda: defaultdict(lambda: Decimal("0"))))
+    contract_delivered_by_company: dict[str, dict[str, Decimal]] = field(default_factory=lambda: defaultdict(lambda: defaultdict(lambda: Decimal("0"))))
+    contract_breaches_by_company: dict[str, dict[str, Decimal]] = field(default_factory=lambda: defaultdict(lambda: defaultdict(lambda: Decimal("0"))))
+    contract_penalty_by_company: dict[str, Decimal] = field(default_factory=lambda: defaultdict(lambda: Decimal("0")))
 
 
 def validate_company_plan(company: CompanyState, plan: CompanyPlan, market) -> PlanValidation:
@@ -53,9 +60,6 @@ def validate_company_plan(company: CompanyState, plan: CompanyPlan, market) -> P
         errors.append("经营计划所属企业与当前企业不一致。")
     if plan.day and plan.day != market.day + 1 and plan.day != market.day:
         errors.append("经营计划日期不是当前市场日或下一市场日。")
-    if plan.contract_actions:
-        warnings.append("Demo 暂未启用销售合同，合同操作不会改变本轮结算。")
-
     primary_product_id = company.primary_product_id
     production_cost = max(company.production_cost, Decimal("0.01"))
     requested_production = Decimal("0")
@@ -103,7 +107,8 @@ def validate_company_plan(company: CompanyState, plan: CompanyPlan, market) -> P
         Decimal("0"),
         plan.rd_budget,
     ) + max(Decimal("0"), plan.capex_budget) + max(Decimal("0"), plan.marketing_spend) + max(Decimal("0"), plan.loan_repay)
-    required_cash = requested_budget + company.fixed_cost_daily
+    estimated_production_cost = quantize_money(requested_production * production_cost)
+    required_cash = requested_budget + company.fixed_cost_daily + estimated_production_cost
     available_after_plan = company.cash + max(Decimal("0"), plan.loan_request) - required_cash
     if available_after_plan < plan.cash_reserve_target:
         warnings.append("按当前计划结算后，现金可能低于安全线。")
@@ -113,7 +118,7 @@ def validate_company_plan(company: CompanyState, plan: CompanyPlan, market) -> P
         warnings.append("扩产预算不会当天增加产能，需等待建设周期。")
 
     forecast_inventory = company.inventory + requested_production
-    forecast_runway = max(Decimal("0"), available_after_plan) / max(company.fixed_cost_daily, Decimal("1"))
+    forecast_runway = max(Decimal("0"), available_after_plan) / daily_cash_burn(company)
     return PlanValidation(
         valid=not errors,
         errors=errors,
@@ -139,9 +144,10 @@ def run_supply_chain_day(
     result = SupplyChainResult(day=day)
     company_map = {company.company_id: company for company in companies}
 
-    _complete_production(companies, day)
+    _complete_production(companies, day, result)
     _settle_arrivals(companies, company_map, day, result)
     _mark_overdue_orders(companies, day, result)
+    _settle_contracts(companies, company_map, day, result)
 
     for company in companies:
         plan = plans_by_company.get(company.company_id, CompanyPlan(company_id=company.company_id, day=day))
@@ -167,7 +173,7 @@ def run_supply_chain_day(
     return result
 
 
-def _complete_production(companies: list[CompanyState], day: int) -> None:
+def _complete_production(companies: list[CompanyState], day: int, result: SupplyChainResult) -> None:
     for company in companies:
         remaining_batches: list[ProductionBatch] = []
         for batch in company.production_queue:
@@ -178,6 +184,7 @@ def _complete_production(companies: list[CompanyState], day: int) -> None:
             company.finished_inventory[batch.product_id] = quantize_money(
                 company.finished_inventory.get(batch.product_id, Decimal("0")) + actual_quantity
             )
+            result.production_completed_by_company[company.company_id][batch.product_id] += actual_quantity
         company.production_queue = remaining_batches
         _sync_legacy_inventory(company)
 
@@ -213,6 +220,7 @@ def _settle_arrivals(
             buyer.input_inventory[shipment.product_id] = quantize_money(
                 buyer.input_inventory.get(shipment.product_id, Decimal("0")) + shipment.quantity
             )
+            result.input_arrivals_by_company[buyer.company_id][shipment.product_id] += shipment.quantity
             result.revenue_day[seller.company_id] += total_value
             result.expense_day[buyer.company_id] += total_value
             result.transactions.append(
@@ -253,6 +261,94 @@ def _mark_overdue_orders(companies: list[CompanyState], day: int, result: Supply
                 result.warnings.append(f"{company.name} 的 {order.product_id} 订单逾期 {shortage}。")
 
 
+def _settle_contracts(
+    companies: list[CompanyState],
+    company_map: dict[str, CompanyState],
+    day: int,
+    result: SupplyChainResult,
+) -> None:
+    """Deliver accepted player contracts before ordinary spot sales."""
+    for seller in companies:
+        if seller.status == "bankrupt":
+            continue
+        for contract in seller.contracts:
+            if contract.status not in {"active", "partial"}:
+                continue
+            if day < contract.delivery_start_day:
+                continue
+            remaining = quantize_money(max(Decimal("0"), contract.quantity - contract.delivered_quantity))
+            if remaining <= 0:
+                contract.status = "completed"
+                continue
+            available = quantize_money(seller.finished_inventory.get(contract.product_id, Decimal("0")))
+            deliverable = quantize_money(min(remaining, available))
+            buyer = company_map.get(contract.buyer_id)
+            if contract.buyer_id != "EXTERNAL_MARKET" and buyer is None:
+                result.warnings.append(f"{seller.name} 的合同 {contract.contract_id} 买方已退出市场。")
+                deliverable = Decimal("0")
+            unit_price = quantize_money(contract.unit_price)
+            total_value = quantize_money(deliverable * unit_price)
+            if deliverable > 0 and contract.buyer_id != "EXTERNAL_MARKET" and buyer is not None and buyer.cash < total_value:
+                result.unpaid_by_company[buyer.company_id] += total_value
+                result.warnings.append(f"{buyer.name} 无法支付合同 {contract.contract_id} 的到货款项。"); deliverable = Decimal("0"); total_value = Decimal("0")
+            if deliverable > 0:
+                seller.finished_inventory[contract.product_id] = quantize_money(available - deliverable)
+                seller.cash = quantize_money(seller.cash + total_value)
+                _record_ledger(seller, day, "合同销售收入", total_value, f"履约 {contract.contract_id} {deliverable}")
+                result.revenue_day[seller.company_id] += total_value
+                result.sales_quantity_by_company[seller.company_id] += deliverable
+                result.sales_quantity_by_product[contract.product_id] += deliverable
+                result.contract_delivered_by_company[seller.company_id][contract.contract_id] += deliverable
+                if buyer is not None:
+                    buyer.cash = quantize_money(buyer.cash - total_value)
+                    buyer.input_inventory[contract.product_id] = quantize_money(buyer.input_inventory.get(contract.product_id, Decimal("0")) + deliverable)
+                    _record_ledger(buyer, day, "合同采购支出", -total_value, f"履约 {contract.contract_id}，支付给 {seller.name}")
+                    result.expense_day[buyer.company_id] += total_value
+                    result.sales_quantity_by_product[contract.product_id] += Decimal("0")
+                    if buyer.order_backlog > 0:
+                        buyer.order_backlog = quantize_money(max(Decimal("0"), buyer.order_backlog - deliverable))
+                contract.delivered_quantity = quantize_money(contract.delivered_quantity + deliverable)
+                result.transactions.append(
+                    TransactionRecord(
+                        seller_id=seller.company_id,
+                        buyer_id=contract.buyer_id,
+                        product_type=contract.product_id,
+                        quantity=deliverable,
+                        unit_price=unit_price,
+                        currency="CNY",
+                        total_value=total_value,
+                        transaction_type="contract",
+                        status="completed",
+                    )
+                )
+                seller.customer_relations[contract.buyer_id] = quantize_ratio(
+                    clamp(seller.customer_relations.get(contract.buyer_id, Decimal("0.5")) + Decimal("0.01"), Decimal("0"), Decimal("1"))
+                )
+            if contract.delivered_quantity >= contract.quantity:
+                contract.status = "completed"
+            elif day >= contract.due_day:
+                minimum_quantity = quantize_money(contract.quantity * contract.minimum_delivery_ratio)
+                shortage = quantize_money(max(Decimal("0"), minimum_quantity - contract.delivered_quantity))
+                contract.status = "breached" if shortage > 0 else "completed"
+                if contract.status == "completed":
+                    if contract.delivered_quantity < contract.quantity:
+                        result.warnings.append(f"{seller.name} 的合同 {contract.contract_id} 达到最低交付量，剩余数量不再追责。")
+                    continue
+                penalty = quantize_money(shortage * unit_price * contract.penalty_rate)
+                contract.breach_penalty = penalty
+                result.contract_breaches_by_company[seller.company_id][contract.contract_id] = shortage
+                result.contract_penalty_by_company[seller.company_id] += penalty
+                _charge(seller, penalty, "合同违约金", result)
+                if contract.buyer_id != "EXTERNAL_MARKET":
+                    seller.customer_relations[contract.buyer_id] = quantize_ratio(
+                        clamp(seller.customer_relations.get(contract.buyer_id, Decimal("0.5")) - Decimal("0.12"), Decimal("0"), Decimal("1"))
+                    )
+                result.warnings.append(f"{seller.name} 的合同 {contract.contract_id} 违约，缺口 {shortage}，违约金 {penalty}。")
+            elif contract.delivered_quantity > 0:
+                contract.status = "partial"
+        _sync_legacy_inventory(seller)
+
+
 def _schedule_production(company: CompanyState, plan: CompanyPlan, day: int, result: SupplyChainResult) -> None:
     for index, item in enumerate(plan.production_plan):
         requested = quantize_money(max(Decimal("0"), item.quantity))
@@ -274,6 +370,7 @@ def _schedule_production(company: CompanyState, plan: CompanyPlan, day: int, res
             company.input_inventory[input_product] = quantize_quantity(
                 company.input_inventory.get(input_product, Decimal("0")) - quantity * ratio
             )
+            result.input_consumed_by_company[company.company_id][input_product] += quantize_quantity(quantity * ratio)
         expense = quantize_money(company.production_cost * quantity)
         company.cash = quantize_money(company.cash - expense)
         _record_ledger(company, day, "生产成本", -expense, f"生产 {item.product_id} {quantity}")
@@ -287,6 +384,7 @@ def _schedule_production(company: CompanyState, plan: CompanyPlan, day: int, res
                 yield_rate=company.yield_rate,
             )
         )
+        result.production_started_by_company[company.company_id][item.product_id] += quantity
         company.capacity_utilization = quantize_ratio(clamp(quantity / max(company.capacity, Decimal("1")), Decimal("0"), Decimal("1")))
 
 
@@ -462,7 +560,7 @@ def _apply_finance_and_departments(company: CompanyState, plan: CompanyPlan, day
 
     company.profit_ttm = quantize_money(company.profit_ttm * Decimal("0.92") + result.revenue_day[company.company_id] - result.expense_day[company.company_id])
     company.revenue_ttm = quantize_money(company.revenue_ttm * Decimal("0.92") + result.revenue_day[company.company_id])
-    company.cash_runway = quantize_money(company.cash / max(company.fixed_cost_daily + interest, Decimal("1")))
+    company.cash_runway = quantize_money(company.cash / daily_cash_burn(company))
     company.last_plan_summary = plan.reasoning
     unpaid = result.unpaid_by_company[company.company_id]
     if unpaid > 0 or company.cash_runway < Decimal("5"):

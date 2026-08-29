@@ -1,0 +1,71 @@
+import { chromium } from "file:///C:/Users/Website/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright/index.mjs";
+
+const baseUrl = "http://127.0.0.1:8000";
+const browser = await chromium.launch({ headless: true, executablePath: "C:/Program Files/Google/Chrome/Application/chrome.exe" });
+const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, deviceScaleFactor: 2 });
+const page = await context.newPage();
+const errors = [];
+const responses = [];
+page.on("console", (message) => { if (["error", "warning"].includes(message.type())) errors.push(`${message.type()}: ${message.text()}`); });
+page.on("pageerror", (error) => errors.push(`page: ${error}`));
+page.on("response", (response) => { if (response.status() >= 400) responses.push(`${response.status()} ${response.url()}`); });
+page.addInitScript(() => localStorage.clear());
+await page.goto(baseUrl, { waitUntil: "domcontentloaded", timeout: 15000 });
+await page.waitForSelector("#network-chart canvas", { timeout: 15000 });
+await page.click("#new-game");
+await page.waitForSelector("#new-game-modal:not(.hidden)", { timeout: 15000 });
+await page.fill("#player-company-name", "回归企业");
+await page.locator(".picker-card").filter({ hasText: "成熟制程龙头型" }).click();
+await page.click("#confirm-new-game");
+await page.waitForSelector(".map-accessible-hit", { timeout: 15000 });
+const firstFrame = await page.locator("#network-chart").screenshot({ type: "png" });
+await page.waitForTimeout(700);
+const secondFrame = await page.locator("#network-chart").screenshot({ type: "png" });
+const canvas = await page.locator("#network-chart canvas").evaluate((item) => ({ width: item.width, height: item.height, css: item.getBoundingClientRect().toJSON() }));
+const baselineMapState = await page.locator("#network-chart canvas").evaluate((item) => ({
+  drawCount: Number(item.dataset.drawCount || "NaN"),
+  renderCount: Number(item.dataset.renderCount || "NaN"),
+  routeMode: item.dataset.routeMode,
+}));
+const desktop = await page.evaluate(() => { const h = document.querySelector(".world-hud").getBoundingClientRect(); const m = document.querySelector("#network-chart").getBoundingClientRect(); return { hudBottom: h.bottom, mapTop: m.top, overflow: document.documentElement.scrollWidth > innerWidth }; });
+const frameChanged = firstFrame.length !== secondFrame.length || firstFrame.some((byte, index) => byte !== secondFrame[index]);
+if (!frameChanged) throw new Error("animation frame unchanged");
+if (canvas.width < canvas.css.width * 1.45) throw new Error(`HiDPI canvas missing: ${JSON.stringify(canvas)}`);
+if (desktop.hudBottom > desktop.mapTop || desktop.overflow) throw new Error(`desktop layout invalid: ${JSON.stringify(desktop)}`);
+if (await page.locator(".map-accessible-hit").count() !== 9) throw new Error("expected 9 companies");
+if (!Number.isFinite(baselineMapState.drawCount) || !Number.isFinite(baselineMapState.renderCount)) throw new Error(`map instrumentation missing: ${JSON.stringify(baselineMapState)}`);
+if (baselineMapState.renderCount > 60) throw new Error(`map render cadence is too high: ${JSON.stringify(baselineMapState)}`);
+const labelBeforeZoom = await page.locator(".map-nameplate").first().boundingBox();
+const labelPositions = await page.locator(".map-nameplate").evaluateAll((labels) => labels.map((label) => `${Math.round(label.getBoundingClientRect().x)},${Math.round(label.getBoundingClientRect().y)}`));
+if (new Set(labelPositions).size < 8) throw new Error(`company nameplates overlap: ${JSON.stringify(labelPositions)}`);
+await page.locator("#network-chart canvas").hover();
+await page.mouse.wheel(0, -420);
+await page.waitForTimeout(80);
+const labelAfterZoom = await page.locator(".map-nameplate").first().boundingBox();
+if (!labelBeforeZoom || !labelAfterZoom || (labelBeforeZoom.x === labelAfterZoom.x && labelBeforeZoom.y === labelAfterZoom.y)) throw new Error(`nameplate did not follow zoom: ${JSON.stringify({ labelBeforeZoom, labelAfterZoom })}`);
+const drawBeforeCompanyClick = await page.locator("#network-chart canvas").evaluate((item) => Number(item.dataset.drawCount));
+await page.locator(".map-accessible-hit").first().click();
+await page.waitForTimeout(120);
+const clickState = await page.locator("#network-chart canvas").evaluate((item) => ({ drawCount: Number(item.dataset.drawCount), routeFocus: item.dataset.routeFocus }));
+if (clickState.drawCount !== drawBeforeCompanyClick) throw new Error(`company click rebuilt map: ${JSON.stringify({ drawBeforeCompanyClick, clickState })}`);
+await page.screenshot({ path: "work/verify-map-desktop.png", fullPage: true });
+
+const mobileContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
+const mobile = await mobileContext.newPage();
+mobile.addInitScript(() => localStorage.clear());
+await mobile.goto(baseUrl, { waitUntil: "domcontentloaded", timeout: 15000 });
+await mobile.waitForSelector("#network-chart canvas", { timeout: 15000 });
+await mobile.click("#new-game");
+await mobile.waitForSelector("#new-game-modal:not(.hidden)", { timeout: 15000 });
+await mobile.fill("#player-company-name", "回归企业");
+await mobile.locator(".picker-card").filter({ hasText: "成熟制程龙头型" }).click();
+await mobile.click("#confirm-new-game");
+await mobile.waitForSelector(".map-accessible-hit", { timeout: 15000 });
+const mobileLayout = await mobile.evaluate(() => { const h = document.querySelector(".world-hud").getBoundingClientRect(); const m = document.querySelector("#network-chart").getBoundingClientRect(); return { hudBottom: h.bottom, mapTop: m.top, overflow: document.documentElement.scrollWidth > innerWidth }; });
+if (mobileLayout.hudBottom > mobileLayout.mapTop || mobileLayout.overflow) throw new Error(`mobile layout invalid: ${JSON.stringify(mobileLayout)}`);
+await mobile.screenshot({ path: "work/verify-map-mobile.png", fullPage: true });
+if (errors.length || responses.length) throw new Error(JSON.stringify({ errors, responses }));
+console.log(JSON.stringify({ canvas, frameChanged, companies: await page.locator(".map-accessible-hit").count(), baselineMapState, labelPositions, labelBeforeZoom, labelAfterZoom, clickState, desktop, mobile: mobileLayout, errors, responses }, null, 2));
+await mobileContext.close();
+await context.close();
+await browser.close();
